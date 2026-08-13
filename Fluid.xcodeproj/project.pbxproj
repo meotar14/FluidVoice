@@ -30,6 +30,8 @@
 		7CDB0A2F2F3C4D5600FB7CAD /* dictation_fixture.wav in Resources */ = {isa = PBXBuildFile; fileRef = 7CDB0A2B2F3C4D5600FB7CAD /* dictation_fixture.wav */; };
 		7CDB0A302F3C4D5600FB7CAD /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7CDB0A2C2F3C4D5600FB7CAD /* XCTest.framework */; };
 		7CE006BD2E80EBE600DDCCD6 /* AppUpdater in Frameworks */ = {isa = PBXBuildFile; productRef = 7CE006BC2E80EBE600DDCCD6 /* AppUpdater */; };
+		F00D00000000000000000001 /* FluidVoiceMeoDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000003 /* FluidVoiceMeoDocument.swift */; };
+		F00D00000000000000000002 /* FluidVoiceMeoDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */; };
 		86CAA2D4EF18433096185602 /* LLMClientRequestBodyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343B29013F4441D6A797D12D /* LLMClientRequestBodyTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -76,6 +78,8 @@
 		7CDB0A2A2F3C4D5600FB7CAD /* AudioFixtureLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioFixtureLoader.swift; sourceTree = "<group>"; };
 		7CDB0A2B2F3C4D5600FB7CAD /* dictation_fixture.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = dictation_fixture.wav; sourceTree = "<group>"; };
 		7CDB0A2C2F3C4D5600FB7CAD /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Platforms/MacOSX.platform/Developer/Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; };
+		F00D00000000000000000003 /* FluidVoiceMeoDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoDocument.swift; sourceTree = "<group>"; };
+		F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoDocumentTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -115,6 +119,7 @@
 			isa = PBXGroup;
 			children = (
 				7C078D912E3B339200FB7CAC /* Sources/Fluid */,
+				F00D00000000000000000005 /* Sources/FluidVoiceMeoCore */,
 				7CDB0A242F3C4D5600FB7CAD /* Tests */,
 				7CDB0A282F3C4D5600FB7CAD /* Frameworks */,
 			);
@@ -133,6 +138,7 @@
 			isa = PBXGroup;
 			children = (
 				7CDB0A252F3C4D5600FB7CAD /* FluidDictationIntegrationTests */,
+				F00D00000000000000000007 /* FluidVoiceMeoCoreTests */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -181,6 +187,30 @@
 				7CDB0A2C2F3C4D5600FB7CAD /* XCTest.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		F00D00000000000000000005 /* Sources/FluidVoiceMeoCore */ = {
+			isa = PBXGroup;
+			children = (
+				F00D00000000000000000006 /* Domain */,
+			);
+			path = Sources/FluidVoiceMeoCore;
+			sourceTree = "<group>";
+		};
+		F00D00000000000000000006 /* Domain */ = {
+			isa = PBXGroup;
+			children = (
+				F00D00000000000000000003 /* FluidVoiceMeoDocument.swift */,
+			);
+			path = Domain;
+			sourceTree = "<group>";
+		};
+		F00D00000000000000000007 /* FluidVoiceMeoCoreTests */ = {
+			isa = PBXGroup;
+			children = (
+				F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */,
+			);
+			path = FluidVoiceMeoCoreTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -303,6 +333,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F00D00000000000000000001 /* FluidVoiceMeoDocument.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -324,6 +355,7 @@
 				DA7100020000000000000002 /* DirectAudioReliabilityTests.swift in Sources */,
 				7CFA1D0B2F500000C0DEF001 /* TypingServiceTransientPasteboardTests.swift in Sources */,
 				803000000000000000000002 /* MediaPlaybackServiceTests.swift in Sources */,
+				F00D00000000000000000002 /* FluidVoiceMeoDocumentTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

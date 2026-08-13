@@ -2,7 +2,7 @@
 
 Auditovaný stav: 2026-08-13
 Pracovná vetva: `fluidvoice-meo/bootstrap-audit`
-Rozsah: audit, návrh a samostatná oprava upstream test baseline; bez feature implementácie, merge do `main`, pushu a release.
+Rozsah: audit, návrh, oprava upstream test baseline a prvý izolovaný feature krok; bez merge do `main`, pushu a release.
 
 ## Executive summary
 
@@ -11,6 +11,8 @@ FluidVoice je vhodný základ pre FluidVoice Meo, ak akceptujeme GPLv3 a nebudem
 Upstream zároveň vyvíja draft [PR #796](https://github.com/altic-dev/FluidVoice/pull/796) s oddeleným meeting capture, durable sessions, recovery a diarizáciou. Je to 19 commitov a približne 16 640 pridaných riadkov oproti auditovanému `main`. PR sám uvádza, že neprebehol reálny dual-track/microphone runtime test ani vykonanie XCTest. Preto ho teraz necherry-pickovať ani nekopírovať wholesale. Zarovnať s jeho doménovými konceptmi a po merge ho prijať cez upstream.
 
 Xcode 26.6 je nainštalovaný a aktívny. Čistý build, smoke launch aj celý test suite sú po izolácii testov **PASS**. Detail je v časti A.
+
+Prvý implementačný krok je hotový: verzovaný a validovaný dokumentový model FluidVoice Meo pre meeting, zdrojové médium, raw/cleaned transcript, segmenty a transkripčnú provenienciu. Jadro je samostatný SwiftPM target, zároveň je pripojené do Xcode app/test targetu. Každý cleaned segment musí odkazovať na existujúci raw segment, takže pôvodný prepis zostáva dohľadateľný.
 
 ## A. Upstream state
 
@@ -27,7 +29,7 @@ Xcode 26.6 je nainštalovaný a aktívny. Čistý build, smoke launch aj celý t
 | Minimum OS | macOS 15 |
 | Swift manifest | Swift tools 5.9 |
 | Build status | **PASS** — unsigned Debug app, Xcode 26.6 (17F113) |
-| Test status | **PASS** — 244/244 tests, 0 failures; bez Metal teardown abortu |
+| Test status | **PASS** — 244 upstream XCTest + 6 FluidVoice Meo Swift Testing testov, 0 failures; bez Metal teardown abortu |
 | SwiftLint | **PASS** — strict, 0 violations v 139 files |
 | SwiftFormat lint | **FAIL** — 61/139 files require formatting |
 | App launch | **PASS** — debug proces zostal živý pri smoke teste |
@@ -74,6 +76,7 @@ Reprodukčný príkaz:
 - Pôvodný baseline: 244 testov, 2 prompt-routing failures a následný `ggml-metal` teardown abort.
 - Opravený baseline: `xcodebuild test ... -destination 'platform=macOS,arch=arm64'`: **PASS**, exit 0.
 - Výsledok: 244/244 testov, 0 failures, 0 unexpected; test host skončil bez Metal abortu.
+- Po pripojení prvého FluidVoice Meo core kroku: 244 upstream XCTest + 6 nových Swift Testing testov, všetko **PASS**.
 
 #### Focused baseline follow-up
 
@@ -85,6 +88,7 @@ Whisper Tiny E2E test bol spustený izolovane. Samotná transkripcia prešla a `
 
 Oprava v XCTest hoste preskakuje iba oneskorenú bežnú audio/ASR inicializáciu z `ContentView`; explicitný Whisper E2E provider sa naďalej spustí a transkribuje fixture. Izolovaný Whisper test aj celý suite následne skončili bez abortu. Assert nebol vypnutý ani maskovaný.
 - Zelený result bundle: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_15-47-57-+0200.xcresult`.
+- Zelený result bundle po pridaní core schémy: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_16-02-02-+0200.xcresult`.
 - `swiftlint --strict --config .swiftlint.yml Sources`: **PASS**, 0 violations v 139 files.
 - `swiftformat --lint --config .swiftformat Sources`: **FAIL**, 61/139 files require formatting. Lint mode nič nezmenil.
 - App launch: **PASS**. `FluidVoice Debug.app` sa cez LaunchServices spustil a proces zostal živý po 3 sekundách. Po smoke teste boli dočasné debug inštancie ukončené.
