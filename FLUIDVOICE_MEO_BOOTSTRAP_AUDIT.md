@@ -518,7 +518,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 - **Test:** Codable round-trip, schema-version migration fixtures, invalid source references rejected.
 - **Dependencies:** rozhodnúť kompatibilitu s upstream `MeetingModels` pred commitom.
 
-### Krok 2 — durable storage (**ZÁKLAD HOTOVÝ**)
+### Krok 2 — durable storage (**ZÁKLAD HOTOVÝ**, commit `92de97c`)
 
 - **Goal:** import vytvorí meeting, bezpečne skopíruje originál, hashne ho a obnoví stav po páde.
 - **Implementované:** filesystem je autoritatívny source of truth; import ide cez privátny staging, hash SHA-256 sa počíta zo skopírovaného originálu a až potom sa celý adresár atomicky presunie pod UUID meetingu. `document.json` je validovaný pri každom decode/save. Duplicita rovnakého obsahu reuse-ne existujúci meeting. Startup odstráni iba nedokončené `.staging-*` adresáre.
@@ -527,12 +527,13 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 - **Test:** import/copy/hash/load, raw transcript save, crash recovery, duplicate import, symlink rejection a POSIX `0700/0600` permissions sú PASS. Delete/retention a deterministický disk-full fault test ešte chýbajú.
 - **Dependencies/decision:** Krok 1; SQLite sa do MVP základu nepridáva. Ak bude treba rýchle fulltext/listovanie, vznikne iba rebuildable index nad autoritatívnymi meeting adresármi.
 
-### Krok 3 — file import UI
+### Krok 3 — file import UI (**HOTOVO**)
 
-- **Goal:** jeden audio/video súbor → meeting detail so stavom; bez Voice Memos batch duplicácie.
-- **Files touched:** nové `FluidVoiceMeoUI/MeetingListView`, `MeetingDetailView`, `MeetingImportView`; jedna sidebar integration zmena.
-- **Risk:** security-scoped bookmark lifecycle a konflikt s upstream `ContentView`.
-- **Test:** picker, unsupported file, navigation počas jobu, app relaunch.
+- **Výsledok:** nový sidebar vstup `FluidVoice Meo` otvára lokálny meeting archív. File picker prijíma jeden audio/video súbor, repository ho počas security-scoped prístupu skopíruje do privátneho storage a UI zobrazí zoznam, detail, zdrojové metadata, SHA-256 a stav spracovania.
+- **Files touched:** `Sources/Fluid/UI/FluidVoiceMeoView.swift`, minimálna sidebar integrácia v `ContentView`, view-model persistence test a Xcode test-target wiring.
+- **Rozsah:** bez Voice Memos batch duplicácie a bez STT. Po importe sa zobrazuje explicitný stav `Ready for transcription`; Whisper sa pripája až v Kroku 4.
+- **Risk:** security-scoped prístup sa drží iba počas synchronizovaného lokálneho importu. Persistent bookmark nie je potrebný, pretože ďalšie spracovanie používa privátnu kópiu. Unsupported obsah blokuje systémový picker; samostatný negatívny picker UI test zatiaľ chýba.
+- **Test:** celý macOS suite **PASS** — 256/256 testov, 0 failures, 0 skipped. Nový test dokazuje import a načítanie rovnakého meetingu po vytvorení nového view modelu.
 - **Dependencies:** Kroky 1–2; sledovať PR #716.
 
 ### Krok 4 — Whisper baseline s timestamps

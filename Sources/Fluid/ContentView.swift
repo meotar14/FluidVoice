@@ -79,6 +79,7 @@ enum SidebarItem: Hashable {
     case aiEnhancements
     case preferences
     case meetingTools
+    case fluidVoiceMeo
     case customDictionary
     case stats
     case history
@@ -1174,6 +1175,7 @@ struct ContentView: View {
             Section {
                 self.sidebarNavigationLink(.commandMode, title: "Command Mode", systemImage: "terminal.fill")
                 self.sidebarNavigationLink(.meetingTools, title: "File Transcription", systemImage: "doc.text.fill")
+                self.sidebarNavigationLink(.fluidVoiceMeo, title: "FluidVoice Meo", systemImage: "person.2.wave.2.fill")
             } header: {
                 self.sidebarSectionHeader("Use")
             }
@@ -1273,6 +1275,8 @@ struct ContentView: View {
             return AnyView(self.preferencesView)
         case .meetingTools:
             return AnyView(self.meetingToolsView)
+        case .fluidVoiceMeo:
+            return AnyView(FluidVoiceMeoView())
         case .customDictionary:
             return AnyView(CustomDictionaryView())
         case .stats:

@@ -1,0 +1,281 @@
+import Combine
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class FluidVoiceMeoViewModel: ObservableObject {
+    @Published private(set) var documents: [FluidVoiceMeoDocument] = []
+    @Published var selectedMeetingID: UUID?
+    @Published private(set) var isImporting = false
+    @Published var errorMessage: String?
+
+    let repository: FluidVoiceMeoFileMeetingRepository
+
+    init(repository: FluidVoiceMeoFileMeetingRepository = .applicationRepository()) {
+        self.repository = repository
+    }
+
+    var selectedDocument: FluidVoiceMeoDocument? {
+        self.documents.first { $0.meeting.id == self.selectedMeetingID }
+    }
+
+    func load() async {
+        do {
+            self.documents = try await self.repository.listDocuments()
+            if self.selectedMeetingID == nil {
+                self.selectedMeetingID = self.documents.first?.meeting.id
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    func importMedia(at url: URL) async {
+        guard !self.isImporting else { return }
+        self.isImporting = true
+        self.errorMessage = nil
+        let hasSecurityScope = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasSecurityScope {
+                url.stopAccessingSecurityScopedResource()
+            }
+            self.isImporting = false
+        }
+
+        do {
+            let title = url.deletingPathExtension().lastPathComponent
+            let document = try await self.repository.importMedia(at: url, title: title)
+            self.documents = try await self.repository.listDocuments()
+            self.selectedMeetingID = document.meeting.id
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+}
+
+extension FluidVoiceMeoFileMeetingRepository {
+    static func applicationRepository(fileManager: FileManager = .default) -> FluidVoiceMeoFileMeetingRepository {
+        let baseURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        return FluidVoiceMeoFileMeetingRepository(
+            rootURL: baseURL.appending(path: "FluidVoiceMeo", directoryHint: .isDirectory),
+            fileManager: fileManager
+        )
+    }
+}
+
+@MainActor
+struct FluidVoiceMeoView: View {
+    @StateObject private var model: FluidVoiceMeoViewModel
+    @State private var isFileImporterPresented = false
+    @Environment(\.theme) private var theme
+
+    init() {
+        _model = StateObject(wrappedValue: FluidVoiceMeoViewModel())
+    }
+
+    init(model: FluidVoiceMeoViewModel) {
+        _model = StateObject(wrappedValue: model)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            self.header
+            Divider()
+
+            if self.model.documents.isEmpty {
+                self.emptyState
+            } else {
+                HSplitView {
+                    self.meetingList
+                        .frame(minWidth: 240, idealWidth: 280, maxWidth: 340)
+                    self.detail
+                        .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(self.theme.palette.windowBackground)
+        .task {
+            await self.model.load()
+        }
+        .fileImporter(
+            isPresented: self.$isFileImporterPresented,
+            allowedContentTypes: [.audio, .movie],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case let .success(urls):
+                guard let url = urls.first else { return }
+                Task { await self.model.importMedia(at: url) }
+            case let .failure(error):
+                self.model.errorMessage = error.localizedDescription
+            }
+        }
+        .alert(
+            "FluidVoice Meo",
+            isPresented: Binding(
+                get: { self.model.errorMessage != nil },
+                set: {
+                    if !$0 {
+                        self.model.errorMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(self.model.errorMessage ?? "Unknown error")
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "person.2.wave.2.fill")
+                .font(.system(size: 28))
+                .foregroundStyle(Color.fluidGreen.gradient)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("FluidVoice Meo")
+                    .font(.title2.weight(.semibold))
+                Text("Local meeting archive")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                self.isFileImporterPresented = true
+            } label: {
+                Label(self.model.isImporting ? "Importing…" : "Import meeting", systemImage: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(self.model.isImporting)
+        }
+        .padding(20)
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label("No meetings", systemImage: "person.2.wave.2")
+        } description: {
+            Text("Import an audio or video file. The original stays on this Mac.")
+        } actions: {
+            Button("Import meeting") {
+                self.isFileImporterPresented = true
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(self.model.isImporting)
+        }
+    }
+
+    private var meetingList: some View {
+        List(self.model.documents, id: \.meeting.id, selection: self.$model.selectedMeetingID) { document in
+            VStack(alignment: .leading, spacing: 5) {
+                Text(document.meeting.title)
+                    .font(.headline)
+                    .lineLimit(2)
+                Text(document.meeting.createdAt, format: .dateTime.day().month().year().hour().minute())
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Label(self.status(for: document), systemImage: document.transcripts.isEmpty ? "tray.full" : "text.document")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 5)
+            .tag(document.meeting.id)
+        }
+        .listStyle(.sidebar)
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if let document = model.selectedDocument {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(document.meeting.title)
+                            .font(.largeTitle.weight(.semibold))
+                        Text(document.meeting.createdAt, format: .dateTime.weekday().day().month().year().hour().minute())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    self.metadataCard(document)
+
+                    if document.transcripts.isEmpty {
+                        ContentUnavailableView(
+                            "Ready for transcription",
+                            systemImage: "waveform",
+                            description: Text("The original file is stored locally. STT processing will be connected in the next step.")
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 220)
+                    } else {
+                        self.transcriptSection(document)
+                    }
+                }
+                .padding(28)
+                .frame(maxWidth: 900, alignment: .leading)
+            }
+        } else {
+            ContentUnavailableView("Select a meeting", systemImage: "rectangle.and.hand.point.up.left")
+        }
+    }
+
+    private func metadataCard(_ document: FluidVoiceMeoDocument) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
+            GridRow {
+                Text("Original file").foregroundStyle(.secondary)
+                Text(document.meeting.source.originalFileName)
+            }
+            GridRow {
+                Text("Size").foregroundStyle(.secondary)
+                Text(ByteCountFormatter.string(fromByteCount: document.meeting.source.byteCount, countStyle: .file))
+            }
+            GridRow {
+                Text("SHA-256").foregroundStyle(.secondary)
+                Text(document.meeting.source.sha256)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            GridRow {
+                Text("Storage").foregroundStyle(.secondary)
+                Label("Local only", systemImage: "lock.fill")
+                    .foregroundStyle(Color.fluidGreen)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(self.theme.palette.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.5), lineWidth: 1)
+                )
+        )
+    }
+
+    private func transcriptSection(_ document: FluidVoiceMeoDocument) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Transcripts")
+                .font(.title2.weight(.semibold))
+            ForEach(document.transcripts) { artifact in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(artifact.kind == .raw ? "Raw transcript" : "Clean transcript")
+                        .font(.headline)
+                    ForEach(artifact.segments) { segment in
+                        Text(segment.text)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(16)
+                .background(self.theme.palette.cardBackground, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private func status(for document: FluidVoiceMeoDocument) -> String {
+        document.transcripts.isEmpty ? "Imported" : "\(document.transcripts.count) transcript(s)"
+    }
+}
