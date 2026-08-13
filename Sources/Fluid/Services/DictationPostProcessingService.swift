@@ -18,6 +18,20 @@ struct DictationProviderRoute: Equatable {
         dictationSlot: SettingsStore.DictationShortcutSlot? = nil,
         appBundleID: String? = nil
     ) -> Self {
+        self.resolve(
+            settings: settings,
+            dictationSlot: dictationSlot,
+            appBundleID: appBundleID,
+            providerAPIKeys: settings.providerAPIKeys
+        )
+    }
+
+    static func resolve(
+        settings: SettingsStore,
+        dictationSlot: SettingsStore.DictationShortcutSlot? = nil,
+        appBundleID: String? = nil,
+        providerAPIKeys: [String: String]
+    ) -> Self {
         let selectedProviderID: String
         let configuredModel: String?
 
@@ -50,7 +64,7 @@ struct DictationProviderRoute: Equatable {
         }
 
         let selectedModels = settings.selectedModelByProvider
-        let providerKeys = settings.providerAPIKeys
+        let providerKeys = providerAPIKeys
 
         if let saved = settings.savedProviders.first(where: { $0.id == selectedProviderID }) {
             let key = "custom:\(saved.id)"

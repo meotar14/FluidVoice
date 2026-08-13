@@ -1596,7 +1596,7 @@ final class DictationE2ETests: XCTestCase {
             XCTAssertEqual(settings.selectedProviderID, "openai")
             XCTAssertEqual(settings.selectedModelByProvider["openai"], "gpt-4.1")
 
-            XCTAssertTrue(DictationAIPostProcessingGate.isConfigured(for: .primary))
+            XCTAssertTrue(DictationAIPostProcessingGate.isConfigured(for: .primary, providerAPIKeys: [:]))
             XCTAssertEqual(settings.selectedProviderID, "openai")
         }
     }
@@ -1680,7 +1680,13 @@ final class DictationE2ETests: XCTestCase {
             XCTAssertEqual(route.providerID, "ollama")
             XCTAssertEqual(route.model, "editor-model")
             XCTAssertEqual(settings.selectedProviderID, "openai")
-            XCTAssertTrue(DictationAIPostProcessingGate.isConfigured(for: .primary, appBundleID: appBundleID))
+            XCTAssertTrue(
+                DictationAIPostProcessingGate.isConfigured(
+                    for: .primary,
+                    appBundleID: appBundleID,
+                    providerAPIKeys: [:]
+                )
+            )
         }
     }
 

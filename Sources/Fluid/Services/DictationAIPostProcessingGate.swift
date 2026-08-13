@@ -10,7 +10,22 @@ enum DictationAIPostProcessingGate {
         self.isConfigured(for: .primary, appBundleID: nil)
     }
 
-    static func isConfigured(for slot: SettingsStore.DictationShortcutSlot, appBundleID: String? = nil) -> Bool {
+    static func isConfigured(
+        for slot: SettingsStore.DictationShortcutSlot,
+        appBundleID: String? = nil
+    ) -> Bool {
+        self.isConfigured(
+            for: slot,
+            appBundleID: appBundleID,
+            providerAPIKeys: SettingsStore.shared.providerAPIKeys
+        )
+    }
+
+    static func isConfigured(
+        for slot: SettingsStore.DictationShortcutSlot,
+        appBundleID: String? = nil,
+        providerAPIKeys: [String: String]
+    ) -> Bool {
         let settings = SettingsStore.shared
         let promptSelection = settings.dictationPromptSelection(for: slot)
         guard promptSelection != .off else { return false }
@@ -25,7 +40,8 @@ enum DictationAIPostProcessingGate {
             let route = DictationProviderRoute.resolve(
                 settings: settings,
                 dictationSlot: slot,
-                appBundleID: appBundleID
+                appBundleID: appBundleID,
+                providerAPIKeys: providerAPIKeys
             )
             return route.usesPrivateAI && self.isPrivateProviderConfigured(settings: settings)
         }
@@ -33,7 +49,8 @@ enum DictationAIPostProcessingGate {
         let route = DictationProviderRoute.resolve(
             settings: settings,
             dictationSlot: slot,
-            appBundleID: appBundleID
+            appBundleID: appBundleID,
+            providerAPIKeys: providerAPIKeys
         )
         guard !route.usesPrivateAI else { return false }
         return self.isProviderConfigured(route: route, settings: settings)

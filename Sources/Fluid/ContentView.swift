@@ -592,6 +592,11 @@ struct ContentView: View {
     }
 
     private func scheduleDelayedAudioInitialization() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+            DebugLogger.shared.debug("Skipping audio initialization in XCTest host", source: "ContentView")
+            return
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             DebugLogger.shared.info("🚦 Startup delay complete, signaling UI ready...", source: "ContentView")
             self.appServices.signalUIReady()
