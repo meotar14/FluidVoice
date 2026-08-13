@@ -32,6 +32,8 @@
 		7CE006BD2E80EBE600DDCCD6 /* AppUpdater in Frameworks */ = {isa = PBXBuildFile; productRef = 7CE006BC2E80EBE600DDCCD6 /* AppUpdater */; };
 		F00D00000000000000000001 /* FluidVoiceMeoDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000003 /* FluidVoiceMeoDocument.swift */; };
 		F00D00000000000000000002 /* FluidVoiceMeoDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */; };
+		F00D00000000000000000008 /* FluidVoiceMeoFileMeetingRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000000A /* FluidVoiceMeoFileMeetingRepository.swift */; };
+		F00D00000000000000000009 /* FluidVoiceMeoFileMeetingRepositoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000000B /* FluidVoiceMeoFileMeetingRepositoryTests.swift */; };
 		86CAA2D4EF18433096185602 /* LLMClientRequestBodyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343B29013F4441D6A797D12D /* LLMClientRequestBodyTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -80,6 +82,8 @@
 		7CDB0A2C2F3C4D5600FB7CAD /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Platforms/MacOSX.platform/Developer/Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; };
 		F00D00000000000000000003 /* FluidVoiceMeoDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoDocument.swift; sourceTree = "<group>"; };
 		F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoDocumentTests.swift; sourceTree = "<group>"; };
+		F00D0000000000000000000A /* FluidVoiceMeoFileMeetingRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoFileMeetingRepository.swift; sourceTree = "<group>"; };
+		F00D0000000000000000000B /* FluidVoiceMeoFileMeetingRepositoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoFileMeetingRepositoryTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -193,6 +197,7 @@
 			isa = PBXGroup;
 			children = (
 				F00D00000000000000000006 /* Domain */,
+				F00D0000000000000000000C /* Storage */,
 			);
 			path = Sources/FluidVoiceMeoCore;
 			sourceTree = "<group>";
@@ -209,8 +214,17 @@
 			isa = PBXGroup;
 			children = (
 				F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */,
+				F00D0000000000000000000B /* FluidVoiceMeoFileMeetingRepositoryTests.swift */,
 			);
 			path = FluidVoiceMeoCoreTests;
+			sourceTree = "<group>";
+		};
+		F00D0000000000000000000C /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				F00D0000000000000000000A /* FluidVoiceMeoFileMeetingRepository.swift */,
+			);
+			path = Storage;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -334,6 +348,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F00D00000000000000000001 /* FluidVoiceMeoDocument.swift in Sources */,
+				F00D00000000000000000008 /* FluidVoiceMeoFileMeetingRepository.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -356,6 +371,7 @@
 				7CFA1D0B2F500000C0DEF001 /* TypingServiceTransientPasteboardTests.swift in Sources */,
 				803000000000000000000002 /* MediaPlaybackServiceTests.swift in Sources */,
 				F00D00000000000000000002 /* FluidVoiceMeoDocumentTests.swift in Sources */,
+				F00D00000000000000000009 /* FluidVoiceMeoFileMeetingRepositoryTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

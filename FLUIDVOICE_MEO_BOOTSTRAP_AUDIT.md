@@ -29,7 +29,7 @@ Prvý implementačný krok je hotový: verzovaný a validovaný dokumentový mod
 | Minimum OS | macOS 15 |
 | Swift manifest | Swift tools 5.9 |
 | Build status | **PASS** — unsigned Debug app, Xcode 26.6 (17F113) |
-| Test status | **PASS** — 244 upstream XCTest + 6 FluidVoice Meo Swift Testing testov, 0 failures; bez Metal teardown abortu |
+| Test status | **PASS** — 244 upstream XCTest + 11 FluidVoice Meo Swift Testing testov, 0 failures; bez Metal teardown abortu |
 | SwiftLint | **PASS** — strict, 0 violations v 139 files |
 | SwiftFormat lint | **FAIL** — 61/139 files require formatting |
 | App launch | **PASS** — debug proces zostal živý pri smoke teste |
@@ -89,6 +89,7 @@ Whisper Tiny E2E test bol spustený izolovane. Samotná transkripcia prešla a `
 Oprava v XCTest hoste preskakuje iba oneskorenú bežnú audio/ASR inicializáciu z `ContentView`; explicitný Whisper E2E provider sa naďalej spustí a transkribuje fixture. Izolovaný Whisper test aj celý suite následne skončili bez abortu. Assert nebol vypnutý ani maskovaný.
 - Zelený result bundle: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_15-47-57-+0200.xcresult`.
 - Zelený result bundle po pridaní core schémy: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_16-02-02-+0200.xcresult`.
+- Zelený result bundle po durable storage základe: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_16-08-24-+0200.xcresult`.
 - `swiftlint --strict --config .swiftlint.yml Sources`: **PASS**, 0 violations v 139 files.
 - `swiftformat --lint --config .swiftformat Sources`: **FAIL**, 61/139 files require formatting. Lint mode nič nezmenil.
 - App launch: **PASS**. `FluidVoice Debug.app` sa cez LaunchServices spustil a proces zostal živý po 3 sekundách. Po smoke teste boli dočasné debug inštancie ukončené.
@@ -441,6 +442,7 @@ Sources/
 │   └── FluidVoiceMeoIntegration/         tenké app/UI adaptéry
 ├── FluidVoiceMeoCore/
 │   ├── Domain/
+│   ├── Storage/
 │   ├── Pipeline/
 │   ├── Terminology/
 │   └── Intelligence/
@@ -481,7 +483,7 @@ Každý segment má stabilné UUID, časový interval, channel/source, text a un
 - `TranscriptCleanupService` — deterministic cleanup + optional local-LLM patch proposal; nikdy summary.
 - `MeetingDiarizationProvider` — optional capability, prvá implementácia adaptuje upstream FluidAudio service.
 - `MeetingIntelligenceProvider` — prvá implementácia Ollama.
-- `MeetingRepository` — domain API nad filesystem + SQLite.
+- `MeetingRepository` — domain API nad filesystem; prípadný SQLite index je odvodený a rebuildable, nie source of truth.
 - `MeetingArtifactStore` — atomic files, hashes, revisions, retention.
 - `MeetingExportService` — Markdown/JSON neskôr PDF/DOCX; export nie source of truth.
 
@@ -509,19 +511,21 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 
 ### Krok 1 — FluidVoice Meo domain a schema
 
+- **Stav:** **HOTOVO** v commite `82ee726`; 6 core testov PASS spolu s 244 upstream testami.
 - **Goal:** stabilné meeting/segment/artifact/provenance typy a JSON schemas.
 - **Files touched:** nové `Sources/FluidVoiceMeoCore/Domain/*`, `Tests/FluidVoiceMeoCoreTests/*`, minimum `Package.swift`/Xcode project wiring.
 - **Risk:** schema diverguje od upstream PR #796.
 - **Test:** Codable round-trip, schema-version migration fixtures, invalid source references rejected.
 - **Dependencies:** rozhodnúť kompatibilitu s upstream `MeetingModels` pred commitom.
 
-### Krok 2 — durable storage
+### Krok 2 — durable storage (**ZÁKLAD HOTOVÝ**)
 
 - **Goal:** import vytvorí meeting, bezpečne skopíruje originál, hashne ho a obnoví stav po páde.
-- **Files touched:** nové `FluidVoiceMeoStorage/*`, repository/storage tests.
+- **Implementované:** filesystem je autoritatívny source of truth; import ide cez privátny staging, hash SHA-256 sa počíta zo skopírovaného originálu a až potom sa celý adresár atomicky presunie pod UUID meetingu. `document.json` je validovaný pri každom decode/save. Duplicita rovnakého obsahu reuse-ne existujúci meeting. Startup odstráni iba nedokončené `.staging-*` adresáre.
+- **Files touched:** nové `Sources/FluidVoiceMeoCore/Storage/*`, repository/storage tests a minimálne Xcode wiring.
 - **Risk:** partial writes, disk full, symlink/path traversal, nekonzistentný DB/file state.
-- **Test:** atomicity, crash simulation, duplicate import, permission modes, delete/retention, disk-full error.
-- **Dependencies:** Krok 1; SQLite wrapper decision.
+- **Test:** import/copy/hash/load, raw transcript save, crash recovery, duplicate import, symlink rejection a POSIX `0700/0600` permissions sú PASS. Delete/retention a deterministický disk-full fault test ešte chýbajú.
+- **Dependencies/decision:** Krok 1; SQLite sa do MVP základu nepridáva. Ak bude treba rýchle fulltext/listovanie, vznikne iba rebuildable index nad autoritatívnymi meeting adresármi.
 
 ### Krok 3 — file import UI
 
