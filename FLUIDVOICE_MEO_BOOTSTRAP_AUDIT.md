@@ -1,16 +1,16 @@
-# Meotar — bootstrap audit a návrh architektúry
+# FluidVoice Meo — bootstrap audit a návrh architektúry
 
 Auditovaný stav: 2026-08-13
-Pracovná vetva: `meotar/bootstrap-audit`
-Rozsah: audit a návrh; bez feature implementácie, merge do `main`, pushu a release.
+Pracovná vetva: `fluidvoice-meo/bootstrap-audit`
+Rozsah: audit, návrh a samostatná oprava upstream test baseline; bez feature implementácie, merge do `main`, pushu a release.
 
 ## Executive summary
 
-FluidVoice je vhodný základ pre Meotar, ak akceptujeme GPLv3 a nebudeme stavať Meeting Mode priamo na krátko-žijúcom dictation flow. Upstream už obsahuje import súboru, Whisper, lokálne modely, file diarization, provider vrstvu a Ollama-compatible LLM transport. Chýba však produkčný meeting dátový model, oddelený raw/clean transcript, auditovateľná terminologická korekcia, meeting intelligence so source references a bezpečný dlhodobý storage.
+FluidVoice je vhodný základ pre FluidVoice Meo, ak akceptujeme GPLv3 a nebudeme stavať Meeting Mode priamo na krátko-žijúcom dictation flow. Upstream už obsahuje import súboru, Whisper, lokálne modely, file diarization, provider vrstvu a Ollama-compatible LLM transport. Chýba však produkčný meeting dátový model, oddelený raw/clean transcript, auditovateľná terminologická korekcia, meeting intelligence so source references a bezpečný dlhodobý storage.
 
 Upstream zároveň vyvíja draft [PR #796](https://github.com/altic-dev/FluidVoice/pull/796) s oddeleným meeting capture, durable sessions, recovery a diarizáciou. Je to 19 commitov a približne 16 640 pridaných riadkov oproti auditovanému `main`. PR sám uvádza, že neprebehol reálny dual-track/microphone runtime test ani vykonanie XCTest. Preto ho teraz necherry-pickovať ani nekopírovať wholesale. Zarovnať s jeho doménovými konceptmi a po merge ho prijať cez upstream.
 
-Čistý build a beh aplikácie sú momentálne **BLOCKED**, nie potvrdené ako code failure: na Macu nie je plný Xcode a aktívny je iba Command Line Tools toolchain s nekompatibilnou kombináciou compiler/SDK. Detail je v časti A.
+Xcode 26.6 je nainštalovaný a aktívny. Čistý build, smoke launch aj celý test suite sú po izolácii testov **PASS**. Detail je v časti A.
 
 ## A. Upstream state
 
@@ -27,11 +27,11 @@ Upstream zároveň vyvíja draft [PR #796](https://github.com/altic-dev/FluidVoi
 | Minimum OS | macOS 15 |
 | Swift manifest | Swift tools 5.9 |
 | Build status | **PASS** — unsigned Debug app, Xcode 26.6 (17F113) |
-| Test status | **FAIL** — 244 tests, 2 failures; detail nižšie |
+| Test status | **PASS** — 244/244 tests, 0 failures; bez Metal teardown abortu |
 | SwiftLint | **PASS** — strict, 0 violations v 139 files |
 | SwiftFormat lint | **FAIL** — 61/139 files require formatting |
 | App launch | **PASS** — debug proces zostal živý pri smoke teste |
-| Pracovná branch | `meotar/bootstrap-audit`, vytvorená z auditovaného SHA |
+| Pracovná branch | `fluidvoice-meo/bootstrap-audit`, vytvorená z auditovaného SHA |
 | Push/release | neuskutočnené |
 
 Remotes sú nastavené správne:
@@ -44,7 +44,7 @@ upstream https://github.com/altic-dev/FluidVoice.git
 Na case-insensitive macOS filesystéme sa plný fetch všetkých upstream branches nedá spoľahlivo uložiť, pretože upstream obsahuje refs líšiace sa iba veľkosťou písmen, napríklad `B/...` a `b/...`. Bežné fetch refspecy sú preto zámerne zúžené:
 
 ```text
-origin:   main + meotar/*
+origin:   main + fluidvoice-meo/*
 upstream: main
 ```
 
@@ -71,23 +71,20 @@ Reprodukčný príkaz:
 
 ### Test/lint/run status
 
-- `xcodebuild test ... -destination 'platform=macOS,arch=arm64'`: **FAIL**, exit 65.
-- Výsledok: 244 vykonaných testov, 2 failures, 0 unexpected.
-- Failing tests:
-  - `DictationE2ETests.testDictationProviderRouteUsesAppBoundPromptConfiguration()`
-  - `DictationE2ETests.testDictationProviderRouteUsesPromptConfigurationWithoutMutatingGlobalSelection()`
-- Po ukončení test hosta vznikol aj `ggml-metal` assert v `ggml_metal_device_free`: `GGML_ASSERT([rsets->data count] == 0) failed`. Je to ďalší upstream test-runtime problém; nie príčina uvedených dvoch XCTest failures.
+- Pôvodný baseline: 244 testov, 2 prompt-routing failures a následný `ggml-metal` teardown abort.
+- Opravený baseline: `xcodebuild test ... -destination 'platform=macOS,arch=arm64'`: **PASS**, exit 0.
+- Výsledok: 244/244 testov, 0 failures, 0 unexpected; test host skončil bez Metal abortu.
 
 #### Focused baseline follow-up
 
 Oba prompt-routing testy zlyhali aj pri samostatnom spustení, vždy iba na záverečnom `XCTAssertTrue(DictationAIPostProcessingGate.isConfigured(...))` (`DictationE2ETests.swift:1599` a `:1683`). Predchádzajúce assertions v rovnakých testoch potvrdili správny route (`ollama`, očakávaný model) a nezmenený globálny provider. Nejde teda o poradie testov ani o route resolver.
 
-Gate na rozdiel od test setupu číta `providerAPIKeys` zo zdieľaného produkčného macOS Keychain itemu (`com.fluidvoice.provider-api-keys`). Test vytvára overovací fingerprint pre prázdny Ollama API key, ale Keychain stav neizoluje, nenastavuje ani neobnovuje. Na stroji s uloženým Ollama kľúčom preto gate porovná fingerprint aktuálneho kľúča s fingerprintom pre `""` a deterministicky vráti `false`. Toto je test-isolation defect. Bezpečná oprava je dependency-injectable credential store alebo samostatný test Keychain namespace; test nesmie mazať ani prepisovať používateľský produkčný Keychain item.
+Gate na rozdiel od test setupu čítal `providerAPIKeys` zo zdieľaného produkčného macOS Keychain itemu (`com.fluidvoice.provider-api-keys`). Test vytváral overovací fingerprint pre prázdny Ollama API key, ale Keychain stav neizoloval. Oprava pridáva explicitný, nemenný credential-store vstup do route/gate resolvera; produkcia naďalej používa Keychain a testy podávajú `[:]`. Používateľský Keychain sa nemaže ani neprepisuje.
 
 Whisper Tiny E2E test bol spustený izolovane. Samotná transkripcia prešla a `xcodebuild` vrátil `** TEST SUCCEEDED **`, ale testovací app host následne pri `XCTestMain -> exit` abortol. Crash report pre ten istý PID `86977` a čas `2026-08-13 15:39:09` potvrdzuje stack `ggml_metal_rsets_free -> ggml_metal_device_free -> __cxa_finalize_ranges -> exit` a samostatný keep-alive worker v `__ggml_metal_rsets_init_block_invoke`. Počas behu host automaticky načítal používateľský `whisper-large` cez `ASRService.initialize()` a test súčasne vytvoril vlastný `whisper-tiny` provider. Assert vzniká pri deštrukcii globálneho Metal device, kým residency-set collection ešte nie je prázdna. Je to CTranscribe/ggml Metal teardown lifecycle chyba vyvolaná app-hosted test prostredím, nie zlyhanie transkripcie.
 
-Bezpečná baseline náprava: v test scheme zakázať bežný app startup/ASR auto-load alebo presunúť Whisper E2E do izolovaného non-app-hosted test targetu; zároveň explicitne uvoľniť provider/session pred ukončením test hosta. Aktualizácia `transcribe-cpp-swift`/CTranscribe sa má posúdiť samostatne podľa upstream ggml opravy residency-set teardownu. Nevypínať Metal assert a nemaskovať abort.
-- Result bundle: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_15-26-13-+0200.xcresult`.
+Oprava v XCTest hoste preskakuje iba oneskorenú bežnú audio/ASR inicializáciu z `ContentView`; explicitný Whisper E2E provider sa naďalej spustí a transkribuje fixture. Izolovaný Whisper test aj celý suite následne skončili bez abortu. Assert nebol vypnutý ani maskovaný.
+- Zelený result bundle: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_15-47-57-+0200.xcresult`.
 - `swiftlint --strict --config .swiftlint.yml Sources`: **PASS**, 0 violations v 139 files.
 - `swiftformat --lint --config .swiftformat Sources`: **FAIL**, 61/139 files require formatting. Lint mode nič nezmenil.
 - App launch: **PASS**. `FluidVoice Debug.app` sa cez LaunchServices spustil a proces zostal živý po 3 sekundách. Po smoke teste boli dočasné debug inštancie ukončené.
@@ -154,7 +151,7 @@ Na Apple Silicon je už integrovaný `FluidAudio.OfflineDiarizerManager`. Intel 
 
 ### UI navigácia
 
-`Sources/Fluid/ContentView.swift::SidebarItem` má položku `meetingTools`, ktorá sa zobrazuje ako **File Transcription** a otvára `MeetingTranscriptionView`. Ide o malý, ale priamy upstream integration seam. Meotar má pridať jednu vlastnú sidebar položku a izolovaný feature root, nie rozširovať ďalšiu logiku v už veľkom `ContentView`.
+`Sources/Fluid/ContentView.swift::SidebarItem` má položku `meetingTools`, ktorá sa zobrazuje ako **File Transcription** a otvára `MeetingTranscriptionView`. Ide o malý, ale priamy upstream integration seam. FluidVoice Meo má pridať jednu vlastnú sidebar položku a izolovaný feature root, nie rozširovať ďalšiu logiku v už veľkom `ContentView`.
 
 ## C. STT architecture
 
@@ -191,11 +188,11 @@ confidence
 optional pronunciationEnrollment
 ```
 
-Neobsahuje segmenty, word/segment timestamps, jazyk, decode parametre ani diagnostické metadata. Preto sú požiadavky Meotaru na traceability a reprodukovateľnosť cez súčasný protocol **NOT PROVEN / nedostatočné**.
+Neobsahuje segmenty, word/segment timestamps, jazyk, decode parametre ani diagnostické metadata. Preto sú požiadavky FluidVoice Meou na traceability a reprodukovateľnosť cez súčasný protocol **NOT PROVEN / nedostatočné**.
 
 ### Odporúčaná seam
 
-Nevytvárať druhý paralelný `SpeechTranscriptionEngine` s duplicitným model lifecycle. Zaviesť Meotar-facing protocol, ktorý je bohatší a adaptuje upstream providery:
+Nevytvárať druhý paralelný `SpeechTranscriptionEngine` s duplicitným model lifecycle. Zaviesť FluidVoice Meo-facing protocol, ktorý je bohatší a adaptuje upstream providery:
 
 ```swift
 protocol MeetingTranscriptionEngine {
@@ -206,7 +203,7 @@ protocol MeetingTranscriptionEngine {
 
 `MeetingTranscriptionRequest` musí fixovať model, jazyk, decoding config, chunk policy a terminology hints na začiatku jobu. `MeetingTranscript` musí obsahovať stabilné segment IDs, start/end, text, confidence/uncertainty a backend metadata. Jednoduchý `FluidVoiceProviderAdapter` môže dočasne vrátiť chunk-level segmenty. Pre kvalitný Whisper flow treba zachovať segment timestamps z backendu.
 
-Najmenší upstream-core zásah je backward-compatible rozšírenie `ASRTranscriptionResult` o voliteľné segmenty a metadata. Alternatíva je Meotar-specific Whisper adapter, ale ten by duplikoval download/session lifecycle z `WhisperProvider`. Rozhodnutie potvrdiť až po zostavení `TranscribeCpp` dependency; presný verejný segment API mimo už použitého `RunOptions(timestamps: .segment)` je zatiaľ **NOT PROVEN**.
+Najmenší upstream-core zásah je backward-compatible rozšírenie `ASRTranscriptionResult` o voliteľné segmenty a metadata. Alternatíva je FluidVoice Meo-specific Whisper adapter, ale ten by duplikoval download/session lifecycle z `WhisperProvider`. Rozhodnutie potvrdiť až po zostavení `TranscribeCpp` dependency; presný verejný segment API mimo už použitého `RunOptions(timestamps: .segment)` je zatiaľ **NOT PROVEN**.
 
 ## D. Whisper pipeline
 
@@ -245,7 +242,7 @@ Konkrétne:
 - word timestamps a alignment;
 - zachovanie decode metadata.
 
-Preto súčasný long-form flow nie je dostatočný pre dôveryhodný Meotar transcript. Open [PR #674](https://github.com/altic-dev/FluidVoice/pull/674) rieši výber Whisper jazyka, ale kým nie je merged a overený, nebrať ho ako hotovú capability.
+Preto súčasný long-form flow nie je dostatočný pre dôveryhodný FluidVoice Meo transcript. Open [PR #674](https://github.com/altic-dev/FluidVoice/pull/674) rieši výber Whisper jazyka, ale kým nie je merged a overený, nebrať ho ako hotovú capability.
 
 ### KInIT
 
@@ -283,7 +280,7 @@ Zásadné zistenie: hlavný `MeetingTranscriptionService` file flow volá priamo
 - Pronunciation matching je v current main viazaný na podporované Parakeet modely a krátke samples; Whisper ho nepoužíva.
 - Whisper decoding prompt z Custom Dictionary: **NOT IMPLEMENTED / NOT PROVEN**.
 
-### Návrh MeotarTerminologyService
+### Návrh FluidVoiceMeoTerminologyService
 
 Vrstvy, od najvšeobecnejšej po najšpecifickejšiu:
 
@@ -304,7 +301,7 @@ Každý term má canonical form, aliases, optional pronunciation/hint, scope, pr
 5. pri neistote zachovať raw text alebo označiť `[unclear]`;
 6. raw transcript nikdy neprepísať.
 
-Existujúci FluidVoice slovník sa môže importovať ako `global` adapter, ale nesmie byť jediným Meotar terminology engine.
+Existujúci FluidVoice slovník sa môže importovať ako `global` adapter, ale nesmie byť jediným FluidVoice Meo terminology engine.
 
 ## F. AI enhancement
 
@@ -318,7 +315,7 @@ Ollama je teda technicky reuse-nuteľný už dnes bez API key, ak model poskytuj
 
 ### Fluid Intelligence boundary
 
-`PrivateAIProviderRegistry` a verejné protocols/stubs sú v open-source codebase. Skutočný provider sa inštaluje iba pod compile flagom `PRIVATE_AI_PROVIDER` cez `PrivateAIProviderBridge.install()`. Verejný `build.sh` private runtime neobsahuje. Meotar na túto vrstvu nesmie závisieť.
+`PrivateAIProviderRegistry` a verejné protocols/stubs sú v open-source codebase. Skutočný provider sa inštaluje iba pod compile flagom `PRIVATE_AI_PROVIDER` cez `PrivateAIProviderBridge.install()`. Verejný `build.sh` private runtime neobsahuje. FluidVoice Meo na túto vrstvu nesmie závisieť.
 
 ### Návrh
 
@@ -364,12 +361,12 @@ File transcription history nekopíruje a nezachová pôvodný importovaný audio
 
 Repo linkuje `sqlite3`, ale v analyzovanom flow sa používa pre analytics DB, nie pre meeting persistence.
 
-### Odporúčaný Meotar storage
+### Odporúčaný FluidVoice Meo storage
 
 Hybrid: filesystem ako source of truth pre veľké a verzované artefakty + SQLite index pre list/search/status.
 
 ```text
-~/Library/Application Support/Meotar/Meetings/<meeting-uuid>/
+~/Library/Application Support/FluidVoice Meo/Meetings/<meeting-uuid>/
 ├── manifest.json
 ├── audio/
 │   ├── original.<ext>
@@ -385,7 +382,7 @@ Hybrid: filesystem ako source of truth pre veľké a verzované artefakty + SQLi
 └── exports/
 ```
 
-`meotar.sqlite` obsahuje meeting metadata, processing jobs/status, participant labels, artifact hashes/versions, full-text index a referenčné väzby; audio a veľké JSON blobs ostávajú vo filesystéme.
+`fluidvoice-meo.sqlite` obsahuje meeting metadata, processing jobs/status, participant labels, artifact hashes/versions, full-text index a referenčné väzby; audio a veľké JSON blobs ostávajú vo filesystéme.
 
 Bezpečnostné pravidlá:
 
@@ -395,7 +392,7 @@ Bezpečnostné pravidlá:
 - raw transcript immutable; cleanup vytvára novú revision;
 - explicitná retention/delete politika vrátane model/cache artefaktov;
 - žiadna iCloud/cloud synchronizácia bez opt-in;
-- telemetry v Meotar deriváte defaultne OFF. Current upstream má `shareAnonymousAnalytics` defaultne `true`, čo je v konflikte s Meotar požiadavkou a musí sa zmeniť alebo izolovať v bootstrap configuration;
+- telemetry v FluidVoice Meo deriváte defaultne OFF. Current upstream má `shareAnonymousAnalytics` defaultne `true`, čo je v konflikte s FluidVoice Meo požiadavkou a musí sa zmeniť alebo izolovať v bootstrap configuration;
 - Keychain iba pre budúce optional cloud secrets, nikdy plaintext DB/UserDefaults.
 
 SwiftData/Core Data neodporúčam ako source of truth pre MVP: pridáva migration/opaque-store coupling a nepomáha s veľkými audiosúbormi ani reprodukovateľnými JSON artefaktmi. SQLite + filesystem je transparentnejší a exportovateľný.
@@ -407,9 +404,9 @@ SwiftData/Core Data neodporúčam ako source of truth pre MVP: pridáva migratio
 | [PR #796 — offline meeting transcription M1](https://github.com/altic-dev/FluidVoice/pull/796) | **WAIT/TRACK.** Draft, 19 commitov v analyzovanej branch family, durable capture/recovery/diarization. Necherry-pickovať 16k+ riadkov bez upstream merge a reálneho runtime proof. Zarovnať doménové IDs, session state a artifacts. |
 | [PR #716 — Voice Memos + batch file transcription](https://github.com/altic-dev/FluidVoice/pull/716) | **WAIT/MERGE FROM UPSTREAM.** Veľmi relevantné pre import UX; rieši AppKit file promises, multi-select, queue, cancellation a shared-model arbitration. Nekopírovať paralelný batch coordinator. |
 | [Issue #219 — Voice Memos batch](https://github.com/altic-dev/FluidVoice/issues/219) | Pokryté PR #716. Trackovať cez PR. |
-| [PR #674 — Whisper language selection](https://github.com/altic-dev/FluidVoice/pull/674) | **WAIT/REVIEW.** Potrebné pre Slovak pin, ale stále open. Po merge prijať upstreamom; dovtedy Meotar request musí fixovať language v vlastnom engine adapteri. |
-| [PR #763 — Cohere long-form](https://github.com/altic-dev/FluidVoice/pull/763) | **IGNORE pre Meotar MVP**, ale jeho seam/overlap pripomienky potvrdzujú, že 20-minútové outer chunks sú rizikové. |
-| [PR #715 — loopback Local API](https://github.com/altic-dev/FluidVoice/pull/715) | **IGNORE pre MVP.** Meotar nepotrebuje exponovať transcript cez API. |
+| [PR #674 — Whisper language selection](https://github.com/altic-dev/FluidVoice/pull/674) | **WAIT/REVIEW.** Potrebné pre Slovak pin, ale stále open. Po merge prijať upstreamom; dovtedy FluidVoice Meo request musí fixovať language v vlastnom engine adapteri. |
+| [PR #763 — Cohere long-form](https://github.com/altic-dev/FluidVoice/pull/763) | **IGNORE pre FluidVoice Meo MVP**, ale jeho seam/overlap pripomienky potvrdzujú, že 20-minútové outer chunks sú rizikové. |
+| [PR #715 — loopback Local API](https://github.com/altic-dev/FluidVoice/pull/715) | **IGNORE pre MVP.** FluidVoice Meo nepotrebuje exponovať transcript cez API. |
 | [PR #512 — local API/debug logging privacy](https://github.com/altic-dev/FluidVoice/pull/512) | **TRACK bezpečnostné opravy**, najmä ak zostane Local API alebo verbose logging v deriváte. Nezapínať API v MVP. |
 | [PR #513 — empty dictionary replacements](https://github.com/altic-dev/FluidVoice/pull/513) | **IGNORE/RECHECK.** Narrow dictation behavior, nie meeting terminology architecture; current `main` už obsahuje whitespace-aware replacement zmeny. |
 | [Issue #843 — crash po ~50-min recording bez history](https://github.com/altic-dev/FluidVoice/issues/843) | **HIGH-RISK SIGNAL.** Potvrdzuje potrebu durable chunks, recovery a write-before-process. |
@@ -424,30 +421,30 @@ head: 105aeefa19b5ed7ee89373240046e6ec14374c78
 vs main: 19 commits, 29 files, +16640/-646
 ```
 
-Obsahuje `MeetingCaptureEngine`, `MeetingAudioChunkWriter`, `MeetingSessionCoordinator`, `MeetingSessionStore`, `MeetingProcessingPipeline`, recovery tests a speaker correction model. Storage je filesystem/JSON, private POSIX permissions. Branch zároveň explicitne odkladá summary/action items a pôvodne je English-only. Najnovšia dokumentácia ustupuje od persistent voice profiles kvôli biometric/privacy riziku. Meotar nemá v MVP pridávať calendar identity; manuálne pomenovanie speakerov je bezpečnejšie.
+Obsahuje `MeetingCaptureEngine`, `MeetingAudioChunkWriter`, `MeetingSessionCoordinator`, `MeetingSessionStore`, `MeetingProcessingPipeline`, recovery tests a speaker correction model. Storage je filesystem/JSON, private POSIX permissions. Branch zároveň explicitne odkladá summary/action items a pôvodne je English-only. Najnovšia dokumentácia ustupuje od persistent voice profiles kvôli biometric/privacy riziku. FluidVoice Meo nemá v MVP pridávať calendar identity; manuálne pomenovanie speakerov je bezpečnejšie.
 
-## I. Meotar architecture proposal
+## I. FluidVoice Meo architecture proposal
 
 ### Zásada
 
-Meotar feature izolovať do nových adresárov/targets a upstream core meniť len cez malé integration seams. Nevkladať meeting orchestration do `ASRService` ani `ContentView`.
+FluidVoice Meo feature izolovať do nových adresárov/targets a upstream core meniť len cez malé integration seams. Nevkladať meeting orchestration do `ASRService` ani `ContentView`.
 
 Odporúčaná štruktúra:
 
 ```text
 Sources/
 ├── Fluid/                         upstream app
-│   └── MeotarIntegration/         tenké app/UI adaptéry
-├── MeotarCore/
+│   └── FluidVoiceMeoIntegration/         tenké app/UI adaptéry
+├── FluidVoiceMeoCore/
 │   ├── Domain/
 │   ├── Pipeline/
 │   ├── Terminology/
 │   └── Intelligence/
-├── MeotarStorage/
-└── MeotarUI/
+├── FluidVoiceMeoStorage/
+└── FluidVoiceMeoUI/
 ```
 
-Ak samostatné SwiftPM targets spôsobia neúmerný zásah do Xcode projektu, prvý commit môže použiť `Sources/Fluid/Meotar/...`; cieľom však ostáva presun čistého domain/storage kódu do oddelených targetov. Nerozhodnúť bez fungujúceho Xcode build/test.
+Ak samostatné SwiftPM targets spôsobia neúmerný zásah do Xcode projektu, prvý commit môže použiť `Sources/Fluid/FluidVoiceMeo/...`; cieľom však ostáva presun čistého domain/storage kódu do oddelených targetov. Nerozhodnúť bez fungujúceho Xcode build/test.
 
 ### Domain
 
@@ -476,7 +473,7 @@ Každý segment má stabilné UUID, časový interval, channel/source, text a un
 - `MeetingImportService` — security-scoped access, kontrolovaný copy originálu, hash a media metadata.
 - `MeetingPipelineCoordinator` — durable state machine: imported → transcribing → rawSaved → cleaning → cleanSaved → generatingMinutes → complete/failed.
 - `MeetingTranscriptionEngine` — bohatý adapter nad upstream STT.
-- `MeotarTerminologyService` — layered terms a auditovateľné corrections.
+- `FluidVoiceMeoTerminologyService` — layered terms a auditovateľné corrections.
 - `TranscriptCleanupService` — deterministic cleanup + optional local-LLM patch proposal; nikdy summary.
 - `MeetingDiarizationProvider` — optional capability, prvá implementácia adaptuje upstream FluidAudio service.
 - `MeetingIntelligenceProvider` — prvá implementácia Ollama.
@@ -486,30 +483,30 @@ Každý segment má stabilné UUID, časový interval, channel/source, text a un
 
 ### Dependency injection
 
-`MeotarFeatureContainer` má vlastniť repository, engine adapters, terminology, cleanup a intelligence. `AppServices` dostane iba lazy `meotarFeature` factory alebo `ContentView` dostane feature root. V testoch sa protokoly nahradia deterministic fakes.
+`FluidVoiceMeoFeatureContainer` má vlastniť repository, engine adapters, terminology, cleanup a intelligence. `AppServices` dostane iba lazy `fluidVoiceMeoFeature` factory alebo `ContentView` dostane feature root. V testoch sa protokoly nahradia deterministic fakes.
 
 ### Diarizácia — kandidáti
 
 1. **FluidAudio `OfflineDiarizerManager` — odporúčané.** Už je v dependency grafe a current main ho používa. Native Swift/CoreML, Apple Silicon, file API s disk-backed/memory-mapped spracovaním a lokálne staged models. Najnižšie integračné riziko. Riziko: dependency je aktívne vyvíjaná a kvalitu treba merať na našich miestnostiach/mikrofónoch.
-2. **pyannote.audio community-1 helper.** Silný referenčný Python/PyTorch pipeline, lokálny runtime; potrebuje Python stack, ffmpeg/torchcodec, prijatie model podmienok a Hugging Face token pri získaní modelu. Má voliteľnú telemetry, ktorú by Meotar musel explicitne vypnúť. Vyššie packaging/upgrade riziko na macOS; vhodný ako benchmark oracle, nie prvá shipping implementácia.
+2. **pyannote.audio community-1 helper.** Silný referenčný Python/PyTorch pipeline, lokálny runtime; potrebuje Python stack, ffmpeg/torchcodec, prijatie model podmienok a Hugging Face token pri získaní modelu. Má voliteľnú telemetry, ktorú by FluidVoice Meo musel explicitne vypnúť. Vyššie packaging/upgrade riziko na macOS; vhodný ako benchmark oracle, nie prvá shipping implementácia.
 3. **sherpa-onnx helper/native wrapper.** Má offline diarization C API a Swift example. Potenciálne stabilný local C++/ONNX boundary, ale pridáva ďalšie binaries/model lifecycle a v tomto audite nebol otestovaný v app sandbox/signing/runtime. **NOT PROVEN** na našom meeting datasete.
 
 MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pridať manuálne rename/reassign/merge/undo s uložením mappingu v meeting store. Persistent voiceprint identity defaultne nevytvárať.
 
 ## J. MVP implementation plan
 
-### Krok 0 — stabilizovať upstream gate (build/run hotové, test baseline červený)
+### Krok 0 — stabilizovať upstream gate (**HOTOVO**)
 
-- **Goal:** udržať reprodukovateľný build/run a vysvetliť alebo opraviť 2 prompt-routing failures plus `ggml-metal` teardown assert bez miešania s Meotar zmenami.
-- **Files touched:** ideálne žiadne Meotar files; samostatný upstream-baseline fix iba po root-cause analýze.
-- **Risk:** baseline failures sa neskôr nesprávne pripíšu Meotaru.
+- **Výsledok:** reprodukovateľný build/run, 244/244 testov PASS a žiadny `ggml-metal` teardown abort.
+- **Files touched:** iba upstream testability seams, testy a XCTest-host startup guard; žiadne FluidVoice Meo feature files.
+- **Risk odstránený:** pôvodné baseline failures sa nebudú nesprávne pripisovať FluidVoice Meo.
 - **Test:** `./build.sh unsigned`, celý `xcodebuild test`, app launch a neskôr explicitný dictation smoke test.
 - **Dependencies:** Xcode 26.6 je nainštalovaný; microphone/accessibility súhlas je potrebný iba pre reálny dictation runtime test.
 
-### Krok 1 — Meotar domain a schema
+### Krok 1 — FluidVoice Meo domain a schema
 
 - **Goal:** stabilné meeting/segment/artifact/provenance typy a JSON schemas.
-- **Files touched:** nové `Sources/MeotarCore/Domain/*`, `Tests/MeotarCoreTests/*`, minimum `Package.swift`/Xcode project wiring.
+- **Files touched:** nové `Sources/FluidVoiceMeoCore/Domain/*`, `Tests/FluidVoiceMeoCoreTests/*`, minimum `Package.swift`/Xcode project wiring.
 - **Risk:** schema diverguje od upstream PR #796.
 - **Test:** Codable round-trip, schema-version migration fixtures, invalid source references rejected.
 - **Dependencies:** rozhodnúť kompatibilitu s upstream `MeetingModels` pred commitom.
@@ -517,7 +514,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 ### Krok 2 — durable storage
 
 - **Goal:** import vytvorí meeting, bezpečne skopíruje originál, hashne ho a obnoví stav po páde.
-- **Files touched:** nové `MeotarStorage/*`, repository/storage tests.
+- **Files touched:** nové `FluidVoiceMeoStorage/*`, repository/storage tests.
 - **Risk:** partial writes, disk full, symlink/path traversal, nekonzistentný DB/file state.
 - **Test:** atomicity, crash simulation, duplicate import, permission modes, delete/retention, disk-full error.
 - **Dependencies:** Krok 1; SQLite wrapper decision.
@@ -525,7 +522,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 ### Krok 3 — file import UI
 
 - **Goal:** jeden audio/video súbor → meeting detail so stavom; bez Voice Memos batch duplicácie.
-- **Files touched:** nové `MeotarUI/MeetingListView`, `MeetingDetailView`, `MeetingImportView`; jedna sidebar integration zmena.
+- **Files touched:** nové `FluidVoiceMeoUI/MeetingListView`, `MeetingDetailView`, `MeetingImportView`; jedna sidebar integration zmena.
 - **Risk:** security-scoped bookmark lifecycle a konflikt s upstream `ContentView`.
 - **Test:** picker, unsupported file, navigation počas jobu, app relaunch.
 - **Dependencies:** Kroky 1–2; sledovať PR #716.
@@ -533,7 +530,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 ### Krok 4 — Whisper baseline s timestamps
 
 - **Goal:** Whisper Large → immutable raw transcript so segment IDs a časmi.
-- **Files touched:** `MeotarCore/Transcription/*`; malý upstream adapter/optional result extension iba ak nutný.
+- **Files touched:** `FluidVoiceMeoCore/Transcription/*`; malý upstream adapter/optional result extension iba ak nutný.
 - **Risk:** backend timestamps API, 20-min seams, memory/model contention, zmena modelu počas jobu.
 - **Test:** krátke fixture, hodinová slovenská porada, deterministické chunk boundaries, cancel/resume, source audio alignment, dictation regression.
 - **Dependencies:** fungujúci Xcode/dependencies; zamknutý model/language config pre celý run.
@@ -541,7 +538,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 ### Krok 5 — terminology a conservative cleanup
 
 - **Goal:** raw → clean s auditovateľnými patches, bez zmeny významu.
-- **Files touched:** `MeotarCore/Terminology/*`, `TranscriptCleanupService`, cleanup UI diff.
+- **Files touched:** `FluidVoiceMeoCore/Terminology/*`, `TranscriptCleanupService`, cleanup UI diff.
 - **Risk:** false-positive vendor corrections a LLM rewriting.
 - **Test:** golden Slovak/vendor corpus; raw immutable; ambiguous corrections remain raw/`[unclear]`; repetition loops removed iba pri definovanej mechanical rule.
 - **Dependencies:** Krok 4; seed zo súčasného Custom Dictionary adaptera.
@@ -549,7 +546,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 ### Krok 6 — Ollama meeting intelligence
 
 - **Goal:** local summary, decisions a action items s validnými source IDs.
-- **Files touched:** `MeotarCore/Intelligence/*`, `OllamaMeetingIntelligenceProvider`, schemas/prompts.
+- **Files touched:** `FluidVoiceMeoCore/Intelligence/*`, `OllamaMeetingIntelligenceProvider`, schemas/prompts.
 - **Risk:** hallucinated owners/deadlines, oversized context, transcript in logs, endpoint unavailable.
 - **Test:** schema validation, unknown source rejection, null owner/deadline, offline/no-network test, prompt-injection fixtures, no-audio/no-cloud assertions.
 - **Dependencies:** Krok 5; lokálny Ollama model vybraný samostatným benchmarkom.
@@ -557,7 +554,7 @@ MVP diarizáciu odložiť. Nasledujúci milestone má reuse-nuť FluidAudio a pr
 ### Krok 7 — meeting detail
 
 - **Goal:** zobraziť audio metadata, raw/clean transcript, summary, decisions/actions a source jump.
-- **Files touched:** `MeotarUI/MeetingDetail/*`.
+- **Files touched:** `FluidVoiceMeoUI/MeetingDetail/*`.
 - **Risk:** veľký transcript blokuje SwiftUI/main actor.
 - **Test:** 1–3 h synthetic transcript, search/jump, accessibility, resize, app relaunch.
 - **Dependencies:** Kroky 2–6.
@@ -586,7 +583,7 @@ Derivát a distribuované binaries musia dodržať GPLv3: zachovať copyright/li
 
 ### Fluid Intelligence
 
-Privátny runtime nie je súčasťou verejného buildu. Dependencia naň by blokovala reprodukovateľný open-source/local-first build. Meotar musí mať vlastný provider a default Ollama.
+Privátny runtime nie je súčasťou verejného buildu. Dependencia naň by blokovala reprodukovateľný open-source/local-first build. FluidVoice Meo musí mať vlastný provider a default Ollama.
 
 ### Long-form Whisper
 
@@ -614,15 +611,15 @@ Microphone, Accessibility a prípadne Screen/System Audio vyžadujú TCC prompts
 
 ### Local storage/security
 
-FileVault je mimo kontroly app. Meotar musí minimalizovať plaintext duplicity, vylúčiť citlivé dáta z logs/analytics, mať explicitný delete/retention a neukladať API keys v UserDefaults. At-rest app-level encryption je samostatné produktové rozhodnutie; v MVP je **NOT PROVEN** a nemá sa predstierať.
+FileVault je mimo kontroly app. FluidVoice Meo musí minimalizovať plaintext duplicity, vylúčiť citlivé dáta z logs/analytics, mať explicitný delete/retention a neukladať API keys v UserDefaults. At-rest app-level encryption je samostatné produktové rozhodnutie; v MVP je **NOT PROVEN** a nemá sa predstierať.
 
 ### Upstream analytics default
 
-FluidVoice anonymous analytics je defaultne ON (`SettingsStore.shareAnonymousAnalytics`). To nespĺňa požiadavku „žiadna povinná telemetria“ pre citlivý meeting produkt. Meotar musí default zmeniť na OFF a testovať, že local-only pipeline negeneruje outbound analytics. Neodstraňovať upstream attribution.
+FluidVoice anonymous analytics je defaultne ON (`SettingsStore.shareAnonymousAnalytics`). To nespĺňa požiadavku „žiadna povinná telemetria“ pre citlivý meeting produkt. FluidVoice Meo musí default zmeniť na OFF a testovať, že local-only pipeline negeneruje outbound analytics. Neodstraňovať upstream attribution.
 
 ## L. Recommendation
 
-**Áno, FluidVoice je vhodný základ pre Meotar — podmienečne.**
+**Áno, FluidVoice je vhodný základ pre FluidVoice Meo — podmienečne.**
 
 Prečo:
 
@@ -636,14 +633,14 @@ Prečo:
 Podmienky:
 
 1. akceptovať GPLv3 pre distribuovaný derivát;
-2. opraviť alebo vedome izolovať dva failing upstream prompt-routing testy a `ggml-metal` teardown assert pred feature vývojom;
+2. zachovať zelený upstream baseline 244/244 testov pri každom feature kroku;
 3. nezačať veľký capture refactor, kým sa nerozhodne osud draft PR #796;
-4. vybudovať oddelený Meotar domain/storage/traceability layer;
+4. vybudovať oddelený FluidVoice Meo domain/storage/traceability layer;
 5. neviazať sa na privátny Fluid Intelligence;
-6. prepnúť Meotar analytics default na OFF a redigovať transcript logs;
+6. prepnúť FluidVoice Meo analytics default na OFF a redigovať transcript logs;
 7. nahradiť fixed 20-min Whisper flow dôveryhodnou timestamped long-form pipeline.
 
-Čistý upstream sa na auditnom Macu reprodukovateľne zostavil a debug app sa spustila. Build/toolchain blocker je odstránený. Validačná brána však nie je úplne zelená: test suite má 2 failures z 244, SwiftFormat lint hlási 61 neformátovaných files a pri teardown test hosta vznikol `ggml-metal` assert. To nie je blocker pre voľbu codebase, ale je to konkrétny upstream baseline debt, ktorý treba pred Meotar feature zmenami evidovať a nepliesť si ho s našimi regresiami.
+Čistý upstream sa na auditnom Macu reprodukovateľne zostavil a debug app sa spustila. Build/toolchain blocker je odstránený. Po samostatnej testability oprave je celý suite zelený: 244/244 testov a žiadny `ggml-metal` teardown abort. SwiftFormat naďalej hlási 61 historicky neformátovaných upstream files; tento existujúci format debt sa nemá miešať s FluidVoice Meo feature commitmi.
 
 ## Overené externé technické zdroje
 
