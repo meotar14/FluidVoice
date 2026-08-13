@@ -77,6 +77,16 @@ Reprodukčný príkaz:
   - `DictationE2ETests.testDictationProviderRouteUsesAppBoundPromptConfiguration()`
   - `DictationE2ETests.testDictationProviderRouteUsesPromptConfigurationWithoutMutatingGlobalSelection()`
 - Po ukončení test hosta vznikol aj `ggml-metal` assert v `ggml_metal_device_free`: `GGML_ASSERT([rsets->data count] == 0) failed`. Je to ďalší upstream test-runtime problém; nie príčina uvedených dvoch XCTest failures.
+
+#### Focused baseline follow-up
+
+Oba prompt-routing testy zlyhali aj pri samostatnom spustení, vždy iba na záverečnom `XCTAssertTrue(DictationAIPostProcessingGate.isConfigured(...))` (`DictationE2ETests.swift:1599` a `:1683`). Predchádzajúce assertions v rovnakých testoch potvrdili správny route (`ollama`, očakávaný model) a nezmenený globálny provider. Nejde teda o poradie testov ani o route resolver.
+
+Gate na rozdiel od test setupu číta `providerAPIKeys` zo zdieľaného produkčného macOS Keychain itemu (`com.fluidvoice.provider-api-keys`). Test vytvára overovací fingerprint pre prázdny Ollama API key, ale Keychain stav neizoluje, nenastavuje ani neobnovuje. Na stroji s uloženým Ollama kľúčom preto gate porovná fingerprint aktuálneho kľúča s fingerprintom pre `""` a deterministicky vráti `false`. Toto je test-isolation defect. Bezpečná oprava je dependency-injectable credential store alebo samostatný test Keychain namespace; test nesmie mazať ani prepisovať používateľský produkčný Keychain item.
+
+Whisper Tiny E2E test bol spustený izolovane. Samotná transkripcia prešla a `xcodebuild` vrátil `** TEST SUCCEEDED **`, ale testovací app host následne pri `XCTestMain -> exit` abortol. Crash report pre ten istý PID `86977` a čas `2026-08-13 15:39:09` potvrdzuje stack `ggml_metal_rsets_free -> ggml_metal_device_free -> __cxa_finalize_ranges -> exit` a samostatný keep-alive worker v `__ggml_metal_rsets_init_block_invoke`. Počas behu host automaticky načítal používateľský `whisper-large` cez `ASRService.initialize()` a test súčasne vytvoril vlastný `whisper-tiny` provider. Assert vzniká pri deštrukcii globálneho Metal device, kým residency-set collection ešte nie je prázdna. Je to CTranscribe/ggml Metal teardown lifecycle chyba vyvolaná app-hosted test prostredím, nie zlyhanie transkripcie.
+
+Bezpečná baseline náprava: v test scheme zakázať bežný app startup/ASR auto-load alebo presunúť Whisper E2E do izolovaného non-app-hosted test targetu; zároveň explicitne uvoľniť provider/session pred ukončením test hosta. Aktualizácia `transcribe-cpp-swift`/CTranscribe sa má posúdiť samostatne podľa upstream ggml opravy residency-set teardownu. Nevypínať Metal assert a nemaskovať abort.
 - Result bundle: `DerivedData/Logs/Test/Test-Fluid-2026.08.13_15-26-13-+0200.xcresult`.
 - `swiftlint --strict --config .swiftlint.yml Sources`: **PASS**, 0 violations v 139 files.
 - `swiftformat --lint --config .swiftformat Sources`: **FAIL**, 61/139 files require formatting. Lint mode nič nezmenil.
