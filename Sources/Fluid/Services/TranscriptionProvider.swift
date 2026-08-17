@@ -104,21 +104,38 @@ final nonisolated class ModelPreparationProgressRelay: @unchecked Sendable {
 
 // MARK: - Transcription Result
 
+/// A timestamped transcript span surfaced by a provider backend.
+/// Timestamps are relative to the audio buffer that was transcribed (so the
+/// chunk-based file path must offset them by the chunk start time).
+struct ASRTranscriptSegment: Sendable, Equatable {
+    let startMilliseconds: Int64
+    let endMilliseconds: Int64
+    let text: String
+}
+
 /// Unified result type for ASR transcription across all providers
 /// Named ASRTranscriptionResult to avoid conflict with MeetingTranscriptionService.TranscriptionResult
 struct ASRTranscriptionResult {
     let text: String
     let confidence: Float
     let pronunciationEnrollment: PronunciationEnrollmentCapture?
+    /// Timestamped segments when the backend supports them; empty otherwise.
+    let segments: [ASRTranscriptSegment]
+    /// Detected language code when the backend reports one; nil otherwise.
+    let language: String?
 
     init(
         text: String,
         confidence: Float = 1.0,
-        pronunciationEnrollment: PronunciationEnrollmentCapture? = nil
+        pronunciationEnrollment: PronunciationEnrollmentCapture? = nil,
+        segments: [ASRTranscriptSegment] = [],
+        language: String? = nil
     ) {
         self.text = text
         self.confidence = confidence
         self.pronunciationEnrollment = pronunciationEnrollment
+        self.segments = segments
+        self.language = language
     }
 }
 

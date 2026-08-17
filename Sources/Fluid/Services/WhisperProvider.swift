@@ -314,7 +314,19 @@ final class WhisperProvider: TranscriptionProvider {
             options: RunOptions(timestamps: .segment)
         )
         let fullText = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ASRTranscriptionResult(text: fullText, confidence: 1.0)
+        let segments = transcript.segments.map { segment in
+            ASRTranscriptSegment(
+                startMilliseconds: segment.t0Ms,
+                endMilliseconds: segment.t1Ms,
+                text: segment.text
+            )
+        }
+        return ASRTranscriptionResult(
+            text: fullText,
+            confidence: 1.0,
+            segments: segments,
+            language: transcript.language
+        )
     }
 
     func modelsExistOnDisk() -> Bool {
