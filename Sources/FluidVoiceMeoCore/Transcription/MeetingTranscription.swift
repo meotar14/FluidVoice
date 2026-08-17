@@ -4,17 +4,20 @@ import Foundation
 /// the start of a run so every chunk of the same meeting is decoded with the
 /// same backend and language pin — never switched mid-job.
 public struct MeetingTranscriptionRequest: Hashable, Sendable {
+    public let sourceURL: URL
     public let model: String
     public let language: String
     public let chunkDurationSeconds: Double
     public let terminologyHints: [String]
 
     public init(
+        sourceURL: URL,
         model: String,
         language: String,
         chunkDurationSeconds: Double = 20 * 60,
         terminologyHints: [String] = []
     ) {
+        self.sourceURL = sourceURL
         self.model = model
         self.language = language
         self.chunkDurationSeconds = chunkDurationSeconds
@@ -95,7 +98,7 @@ public struct MeetingTranscript: Hashable, Sendable {
 /// FluidVoice Meo-facing transcription boundary. Implementations adapt an
 /// upstream STT provider (e.g. Whisper) and return timestamped segments with
 /// stable IDs, never just a flat string.
-public protocol MeetingTranscriptionEngine: Sendable {
+public protocol MeetingTranscriptionEngine {
     var capabilities: MeetingTranscriptionCapabilities { get }
     func transcribe(_ request: MeetingTranscriptionRequest) async throws -> MeetingTranscript
 }

@@ -22,6 +22,7 @@ public enum MeetingTranscriptArtifactFactory {
             }
             segments.append(
                 FluidVoiceMeoTranscriptSegment(
+                    id: segment.id,
                     index: segments.count,
                     startMilliseconds: segment.startMilliseconds,
                     endMilliseconds: segment.endMilliseconds,
