@@ -13,11 +13,29 @@ final class FluidVoiceMeoViewModel: ObservableObject {
     @Published private(set) var isGeneratingMinutes = false
     @Published private(set) var isDiarizing = false
     @Published var errorMessage: String?
+    /// Locally installed Ollama models offered by the Meeting Intelligence
+    /// picker (refreshed from `GET /api/tags`; degrades to the manual list).
+    @Published private(set) var availableIntelligenceModels: [String] = []
+
+    /// The Ollama model used for Meeting Intelligence minutes. Persisted
+    /// independently of any upstream AI Enhancement/OpenAI configuration.
+    @Published var meetingIntelligenceModel: String {
+        didSet {
+            guard self.meetingIntelligenceModel != oldValue else { return }
+            UserDefaults.standard.set(
+                self.meetingIntelligenceModel,
+                forKey: Self.meetingIntelligenceModelDefaultsKey
+            )
+        }
+    }
+
+    private static let meetingIntelligenceModelDefaultsKey = "FluidVoiceMeo.MeetingIntelligenceModel"
 
     let repository: FluidVoiceMeoFileMeetingRepository
 
     private let injectedEngine: MeetingTranscriptionEngine?
     private let injectedDiarizationProvider: MeetingDiarizationProvider?
+    private let intelligenceSession: URLSession
     private let model: String
     private let language: String
 
@@ -25,14 +43,20 @@ final class FluidVoiceMeoViewModel: ObservableObject {
         repository: FluidVoiceMeoFileMeetingRepository = .applicationRepository(),
         engine: MeetingTranscriptionEngine? = nil,
         diarizationProvider: MeetingDiarizationProvider? = nil,
+        intelligenceSession: URLSession = .shared,
         model: String? = nil,
         language: String = ""
     ) {
         self.repository = repository
         self.injectedEngine = engine
         self.injectedDiarizationProvider = diarizationProvider
+        self.intelligenceSession = intelligenceSession
         self.model = model ?? Self.defaultModelName
         self.language = language
+        let persistedModel = UserDefaults.standard.string(
+            forKey: Self.meetingIntelligenceModelDefaultsKey
+        )
+        self.meetingIntelligenceModel = persistedModel ?? OllamaMeetingIntelligenceProvider.defaultModelName
     }
 
     /// The diarization provider. Defaults to the app's local
@@ -310,6 +334,14 @@ final class FluidVoiceMeoViewModel: ObservableObject {
         }
     }
 
+    /// Refreshes the locally installed Ollama model list for the Meeting
+    /// Intelligence picker. Never routes anything outside loopback.
+    func refreshAvailableIntelligenceModels() async {
+        self.availableIntelligenceModels = await OllamaMeetingIntelligenceProvider.availableModels(
+            session: self.intelligenceSession
+        )
+    }
+
     /// Step 6: derive local meeting minutes (summary, decisions, action
     /// items) from the clean transcript (falling back to raw) via the local
     /// Ollama provider. Meeting content never leaves this machine.
@@ -332,10 +364,11 @@ final class FluidVoiceMeoViewModel: ObservableObject {
         defer { self.isGeneratingMinutes = false }
 
         do {
-            guard let loopbackURL = URL(string: "http://127.0.0.1:11434") else {
-                throw MeetingIntelligenceError.invalidResponse
-            }
-            let provider = try OllamaMeetingIntelligenceProvider(baseURL: loopbackURL)
+            let provider = try OllamaMeetingIntelligenceProvider(
+                baseURL: OllamaMeetingIntelligenceProvider.defaultLoopbackURL,
+                model: self.meetingIntelligenceModel,
+                session: self.intelligenceSession
+            )
             let minutes = try await provider.generateMinutes(
                 MeetingIntelligenceRequest(
                     meetingID: document.meeting.id,
@@ -538,6 +571,7 @@ struct FluidVoiceMeoView: View {
                         }
 
                         self.metadataCard(document)
+                        self.intelligenceCard()
                         if document.hasDiarization {
                             self.speakersSection(document)
                         }
@@ -596,6 +630,7 @@ struct FluidVoiceMeoView: View {
                     }
                     .padding(28)
                     .frame(maxWidth: 900, alignment: .leading)
+                    .task { await self.model.refreshAvailableIntelligenceModels() }
                 }
             }
             .alert("Rename meeting", isPresented: self.$isRenamePresented) {
@@ -644,6 +679,77 @@ struct FluidVoiceMeoView: View {
             return ("Transcribed · \(count) segment\(count == 1 ? "" : "s")", "checkmark.circle", Color.fluidGreen)
         }
         return ("Ready to transcribe", "waveform", Color.secondary)
+    }
+
+    /// Meeting Intelligence configuration card: explicitly identifies the
+    /// provider as LOCAL Ollama, shows the loopback endpoint, and offers a
+    /// picker of locally installed models (cloud models are filtered out —
+    /// meeting content must never reach a cloud model, even via Ollama's
+    /// own cloud proxy).
+    private func intelligenceCard() -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Meeting Intelligence")
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                Button {
+                    Task { await self.model.refreshAvailableIntelligenceModels() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .help("Refresh the local model list")
+                }
+                .buttonStyle(.borderless)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "lock.shield")
+                Text("Provider: Ollama (Local)")
+                    .font(.callout.weight(.medium))
+                Text("·").foregroundStyle(.secondary)
+                Text("Privacy: Local only")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Text("Endpoint: 127.0.0.1:11434 (loopback — meeting content never leaves this Mac)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("Model:")
+                Picker("Model", selection: self.$model.meetingIntelligenceModel) {
+                    ForEach(self.intelligenceModelOptions, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .frame(maxWidth: 340)
+                if self.model.availableIntelligenceModels.isEmpty {
+                    Text("(local Ollama unreachable — showing known local models)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(self.theme.palette.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.5), lineWidth: 1)
+                )
+        )
+    }
+
+    /// Model choices for the Meeting Intelligence picker: locally installed
+    /// Ollama models (cloud ones filtered out) + the current selection.
+    private var intelligenceModelOptions: [String] {
+        var names = Set(self.model.availableIntelligenceModels.filter {
+            !$0.lowercased().contains("cloud")
+        })
+        // Manual fallback for the two verified local candidates when Ollama
+        // is unreachable at launch.
+        names.formUnion(["gpt-oss:20b", "qwen3.8:27b-mlx"])
+        names.insert(self.model.meetingIntelligenceModel)
+        return names.sorted()
     }
 
     private func metadataCard(_ document: FluidVoiceMeoDocument) -> some View {

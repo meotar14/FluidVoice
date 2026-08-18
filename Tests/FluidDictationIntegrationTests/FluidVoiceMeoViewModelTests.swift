@@ -69,6 +69,7 @@ private struct StubFailure: LocalizedError {
 }
 
 @MainActor
+@Suite(.serialized)
 struct FluidVoiceMeoViewModelTests {
     @Test func importedMeetingSurvivesViewModelReload() async throws {
         let rootURL = FileManager.default.temporaryDirectory
@@ -578,4 +579,138 @@ struct FluidVoiceMeoViewModelTests {
         #expect(model.errorMessage == nil)
     }
 
+    // MARK: - Meeting Intelligence (local Ollama) orchestration
+
+    @Test func generateMinutesUsesConfiguredModelAndPersists() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(result: Self.sampleTranscript())
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            intelligenceSession: IntelligenceStubURLProtocol.makeSession(),
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        // Configure gpt-oss:20b as the local model.
+        model.meetingIntelligenceModel = "gpt-oss:20b"
+
+        let segmentID = try #require(model.selectedDocument?.transcripts.first?.segments.first?.id)
+        let minutesObject: [String: Any] = [
+            "summary": "Sumár.",
+            "decisions": [["summary": "Dohodnuté.", "sourceSegmentIDs": [segmentID.uuidString]]],
+            "actionItems": [],
+            "openQuestions": [],
+        ]
+        let minutesJSON = try #require(String(data: try JSONSerialization.data(withJSONObject: minutesObject), encoding: .utf8))
+        let envelope = try JSONSerialization.data(withJSONObject: ["message": ["content": minutesJSON]])
+        IntelligenceStubURLProtocol.handler = { _ in
+            (try IntelligenceStubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/chat")), statusCode: 200), envelope)
+        }
+
+        await model.generateMeetingMinutes()
+
+        let document = try #require(model.selectedDocument)
+        #expect(document.minutes.count == 1)
+        #expect(document.minutes.first?.model == "gpt-oss:20b")
+        #expect(document.minutes.first?.summary == "Sumár.")
+        #expect(document.minutes.first?.decisions.count == 1)
+
+        let request = try #require(IntelligenceStubURLProtocol.lastRequest)
+        let payload = try #require(IntelligenceStubURLProtocol.lastRequestBody)
+        let json = try #require(try? JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(json["model"] as? String == "gpt-oss:20b")
+        #expect(json["stream"] as? Bool == false)
+    }
+
+    @Test func generateMinutesSurfacesUsefulDiagnostic() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(result: Self.sampleTranscript())
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            intelligenceSession: IntelligenceStubURLProtocol.makeSession(),
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        IntelligenceStubURLProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
+        await model.generateMeetingMinutes()
+
+        let message = model.errorMessage ?? ""
+        #expect(message.contains("not running"))
+        #expect(!message.contains("The operation couldn't be completed"))
+        #expect(model.selectedDocument?.minutes.isEmpty == true)
+    }
+
+}
+
+// MARK: - Deterministic transport stub (Meeting Intelligence tests)
+
+private final class IntelligenceStubURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    nonisolated(unsafe) static var lastRequest: URLRequest?
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        Self.lastRequest = self.request
+        Self.lastRequestBody = Self.readBody(of: self.request)
+        do {
+            let (response, data) = try handler(self.request)
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: data)
+            self.client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            self.client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IntelligenceStubURLProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+    /// Builds an HTTP response without force unwrapping (lint-safe).
+    static func httpResponse(url: URL, statusCode: Int) throws -> HTTPURLResponse {
+        guard let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil) else {
+            throw URLError(.badServerResponse)
+        }
+        return response
+    }
+
+    /// URLSession strips `httpBody` before handing the request to the
+    /// protocol; reconstruct the body from the stream for assertions.
+    static func readBody(of request: URLRequest) -> Data? {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
+    }
+
+    nonisolated(unsafe) static var lastRequestBody: Data?
 }

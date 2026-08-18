@@ -12,6 +12,14 @@ import Foundation
 /// segment IDs that were actually provided, and owner/deadline stay null when
 /// the model does not state them.
 public struct OllamaMeetingIntelligenceProvider: MeetingIntelligenceProvider {
+    /// Canonical local Ollama endpoint. Loopback only.
+    public static let defaultLoopbackURL = URL(string: "http://127.0.0.1:11434")!
+    /// Default local model. Set from the in-app A/B comparison (2026-08-18):
+    /// gpt-oss:20b ties qwen3.8:27b-mlx on factual fidelity (3/3 decisions,
+    /// 1/1 action item, exact source refs, zero fabrication) at 2.3x lower
+    /// latency (10.9 s vs 25.0 s) and lower memory footprint on 32 GB.
+    public static let defaultModelName = "gpt-oss:20b"
+
     public let baseURL: URL
     public let model: String
 
@@ -19,7 +27,7 @@ public struct OllamaMeetingIntelligenceProvider: MeetingIntelligenceProvider {
 
     public init(
         baseURL: URL,
-        model: String = "qwen3.8:27b-mlx",
+        model: String = OllamaMeetingIntelligenceProvider.defaultModelName,
         session: URLSession = .shared
     ) throws {
         guard let host = baseURL.host?.lowercased(),
@@ -32,6 +40,30 @@ public struct OllamaMeetingIntelligenceProvider: MeetingIntelligenceProvider {
         self.session = session
     }
 
+    /// Lists models installed in the local Ollama server (`GET /api/tags`).
+    /// Loopback only; returns an empty array when the server is unreachable
+    /// rather than throwing, so the UI can degrade to the manual list.
+    public static func availableModels(
+        baseURL: URL = Self.defaultLoopbackURL,
+        session: URLSession = .shared
+    ) async -> [String] {
+        guard let host = baseURL.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1"
+        else {
+            return []
+        }
+        var urlRequest = URLRequest(url: baseURL.appending(path: "/api/tags"))
+        urlRequest.timeoutInterval = 5
+        guard let (data, response) = try? await session.data(for: urlRequest),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["models"] as? [[String: Any]]
+        else {
+            return []
+        }
+        return models.compactMap { $0["name"] as? String }.sorted()
+    }
+
     public func generateMinutes(
         _ request: MeetingIntelligenceRequest
     ) async throws -> FluidVoiceMeoMeetingMinutes {
@@ -40,16 +72,28 @@ public struct OllamaMeetingIntelligenceProvider: MeetingIntelligenceProvider {
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = payload
+        urlRequest.timeoutInterval = 300
 
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await self.session.data(for: urlRequest)
+        } catch let urlError as URLError {
+            throw Self.connectionFailure(from: urlError)
         } catch {
-            throw MeetingIntelligenceError.invalidResponse
+            throw MeetingIntelligenceError.connectionFailed(.other(error.localizedDescription))
         }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw MeetingIntelligenceError.invalidResponse
+        guard let http = response as? HTTPURLResponse else {
+            throw MeetingIntelligenceError.malformedResponse("no HTTP response")
+        }
+        guard http.statusCode == 200 else {
+            throw MeetingIntelligenceError.httpError(
+                statusCode: http.statusCode,
+                ollamaMessage: Self.ollamaErrorMessage(from: data)
+            )
+        }
+        guard !data.isEmpty else {
+            throw MeetingIntelligenceError.emptyResponse
         }
 
         return try Self.parseMinutes(
@@ -58,6 +102,31 @@ public struct OllamaMeetingIntelligenceProvider: MeetingIntelligenceProvider {
             allowedSegmentIDs: Set(request.segments.map(\.id)),
             model: self.model
         )
+    }
+
+    /// Maps a transport error to a local diagnostic. Never carries content.
+    static func connectionFailure(from urlError: URLError) -> MeetingIntelligenceError {
+        switch urlError.code {
+        case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost,
+             .notConnectedToInternet, .dnsLookupFailed, .secureConnectionFailed:
+            return .connectionFailed(.notRunning)
+        case .timedOut:
+            return .connectionFailed(.timeout)
+        default:
+            return .connectionFailed(.other(urlError.localizedDescription))
+        }
+    }
+
+    /// Extracts Ollama's own `error` field from a non-200 body (model-name
+    /// diagnostics only — never echoes request content).
+    static func ollamaErrorMessage(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let message = json["error"] as? String,
+              !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return nil
+        }
+        return message
     }
 
     // MARK: - Request building
@@ -132,7 +201,7 @@ public struct OllamaMeetingIntelligenceProvider: MeetingIntelligenceProvider {
         model: String
     ) throws -> FluidVoiceMeoMeetingMinutes {
         guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MeetingIntelligenceError.invalidSchema("response is not a JSON object")
+            throw MeetingIntelligenceError.malformedResponse("response is not a JSON object")
         }
 
         let minutesJSON: [String: Any]

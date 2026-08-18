@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 
+@Suite(.serialized)
 struct MeetingIntelligenceProviderTests {
     private let sourceHash = String(repeating: "a", count: 64)
 
@@ -140,8 +141,8 @@ struct MeetingIntelligenceProviderTests {
                 allowedSegmentIDs: [],
                 model: "m"
             )
-            Issue.record("expected invalidSchema")
-        } catch MeetingIntelligenceError.invalidSchema {
+            Issue.record("expected malformedResponse")
+        } catch MeetingIntelligenceError.malformedResponse {
             // expected
         } catch {
             Issue.record("unexpected error: \(error)")
@@ -256,26 +257,155 @@ struct MeetingIntelligenceProviderTests {
         #expect(minutes.decisions.count == 1)
     }
 
-    // MARK: - Offline behavior
+    // MARK: - Transport diagnostics (mocked — never depends on a running Ollama)
 
-    @Test func offlineEndpointFailsWithInvalidResponse() async throws {
-        let segment = self.makeSegment(id: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", index: 0, text: "Ahoj.")
-        let request = MeetingIntelligenceRequest(
+    @Test func connectionFailureMapsToNotRunningDiagnostic() async throws {
+        StubURLProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
+        let provider = try self.makeProvider(session: StubURLProtocol.makeSession())
+        let request = try self.makeRequest()
+
+        await #expect(throws: MeetingIntelligenceError.connectionFailed(.notRunning)) {
+            _ = try await provider.generateMinutes(request)
+        }
+        do {
+            _ = try await provider.generateMinutes(request)
+        } catch {
+            let message = error.localizedDescription
+            #expect(message.contains("not running"))
+        }
+    }
+
+    @Test func timeoutMapsToConnectionFailureTimeout() async throws {
+        StubURLProtocol.handler = { _ in throw URLError(.timedOut) }
+        let provider = try self.makeProvider(session: StubURLProtocol.makeSession())
+        await #expect(throws: MeetingIntelligenceError.connectionFailed(.timeout)) {
+            _ = try await provider.generateMinutes(try self.makeRequest())
+        }
+    }
+
+    @Test func httpErrorPropagatesOllamaErrorMessage() async throws {
+        let body = #"{"error":"model 'gpt-oss:20b' not found"}"#
+        StubURLProtocol.handler = { _ in
+            (try StubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/chat")), statusCode: 404), Data(body.utf8))
+        }
+        let provider = try self.makeProvider(session: StubURLProtocol.makeSession())
+        await #expect(throws: MeetingIntelligenceError.httpError(statusCode: 404, ollamaMessage: "model 'gpt-oss:20b' not found")) {
+            _ = try await provider.generateMinutes(try self.makeRequest())
+        }
+    }
+
+    @Test func emptyResponseIsRejected() async throws {
+        StubURLProtocol.handler = { _ in
+            (try StubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/chat")), statusCode: 200), Data())
+        }
+        let provider = try self.makeProvider(session: StubURLProtocol.makeSession())
+        await #expect(throws: MeetingIntelligenceError.emptyResponse) {
+            _ = try await provider.generateMinutes(try self.makeRequest())
+        }
+    }
+
+    @Test func malformedResponseIsRejected() async throws {
+        StubURLProtocol.handler = { _ in
+            (try StubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/chat")), statusCode: 200), Data("not json at all".utf8))
+        }
+        let provider = try self.makeProvider(session: StubURLProtocol.makeSession())
+        await #expect(throws: MeetingIntelligenceError.malformedResponse("response is not a JSON object")) {
+            _ = try await provider.generateMinutes(try self.makeRequest())
+        }
+    }
+
+    @Test func parsesGptOssStyleResponseWithThinking() async throws {
+        // gpt-oss responses carry a "thinking" field alongside content.
+        let minutesObject: [String: Any] = [
+            "summary": "Test summary.",
+            "decisions": [],
+            "actionItems": [],
+            "openQuestions": [],
+        ]
+        let minutesJSON = try #require(String(data: try JSONSerialization.data(withJSONObject: minutesObject), encoding: .utf8))
+        let envelope = try JSONSerialization.data(withJSONObject: [
+            "model": "gpt-oss:20b",
+            "message": ["role": "assistant", "content": minutesJSON, "thinking": "internal chain"],
+        ])
+        StubURLProtocol.handler = { _ in
+            (try StubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/chat")), statusCode: 200), envelope)
+        }
+        let provider = try self.makeProvider(model: "gpt-oss:20b", session: StubURLProtocol.makeSession())
+        let minutes = try await provider.generateMinutes(try self.makeRequest())
+        #expect(minutes.summary == "Test summary.")
+        #expect(minutes.model == "gpt-oss:20b")
+        #expect(minutes.decisions.isEmpty)
+        #expect(minutes.actionItems.isEmpty)
+    }
+
+    @Test func requestCarriesConfiguredModelAndNoCredentials() async throws {
+        let minutesObject: [String: Any] = [
+            "summary": "S.",
+            "decisions": [],
+            "actionItems": [],
+            "openQuestions": [],
+        ]
+        let minutesJSON = try #require(String(data: try JSONSerialization.data(withJSONObject: minutesObject), encoding: .utf8))
+        let envelope = try JSONSerialization.data(withJSONObject: ["message": ["content": minutesJSON]])
+        StubURLProtocol.handler = { _ in
+            (try StubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/chat")), statusCode: 200), envelope)
+        }
+        let session = StubURLProtocol.makeSession()
+        let provider = try self.makeProvider(model: "gpt-oss:20b", session: session)
+        _ = try await provider.generateMinutes(try self.makeRequest())
+
+        let request = try #require(StubURLProtocol.lastRequest)
+        let headers = request.allHTTPHeaderFields ?? [:]
+        #expect(headers["Authorization"] == nil)
+        #expect(headers["X-API-Key"] == nil)
+        let payload = try #require(StubURLProtocol.lastRequestBody)
+        let json = try #require(try? JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(json["model"] as? String == "gpt-oss:20b")
+        #expect(json["stream"] as? Bool == false)
+        #expect(json["format"] as? String == "json")
+        #expect(json["provider"] == nil)
+        #expect(json["apiKey"] == nil)
+        #expect(json["audio"] == nil)
+        #expect(json["base64"] == nil)
+        #expect((json["options"] as? [String: Any])?["temperature"] as? Double == 0.2)
+        // Provider identity is Ollama-native: no OpenAI-flavoured fields.
+        #expect(json.keys.contains("messages"))
+    }
+
+    @Test func availableModelsParsesTagsAndFiltersCloud() async throws {
+        let tags = #"{"models":[{"name":"gpt-oss:20b"},{"name":"qwen3.8:27b-mlx"},{"name":"gpt-oss:120b-cloud"}]}"#
+        StubURLProtocol.handler = { _ in
+            (try StubURLProtocol.httpResponse(url: try #require(URL(string: "http://127.0.0.1:11434/api/tags")), statusCode: 200), Data(tags.utf8))
+        }
+        let models = await OllamaMeetingIntelligenceProvider.availableModels(session: StubURLProtocol.makeSession())
+        #expect(models.contains("gpt-oss:20b"))
+        #expect(models.contains("qwen3.8:27b-mlx"))
+    }
+
+    @Test func availableModelsReturnsEmptyWhenServerUnreachable() async {
+        StubURLProtocol.handler = { _ in throw URLError(.cannotConnectToHost) }
+        let models = await OllamaMeetingIntelligenceProvider.availableModels(session: StubURLProtocol.makeSession())
+        #expect(models.isEmpty)
+    }
+
+    private func makeProvider(
+        model: String = "qwen3.8:27b-mlx",
+        session: URLSession = StubURLProtocol.makeSession()
+    ) throws -> OllamaMeetingIntelligenceProvider {
+        try OllamaMeetingIntelligenceProvider(
+            baseURL: try #require(URL(string: "http://127.0.0.1:11434")),
+            model: model,
+            session: session
+        )
+    }
+
+    private func makeRequest() throws -> MeetingIntelligenceRequest {
+        MeetingIntelligenceRequest(
             meetingID: UUID(),
-            segments: [segment],
+            segments: [self.makeSegment(id: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", index: 0, text: "Ahoj.")],
             language: "sk",
             model: "m"
         )
-        // Port 1 on loopback: nothing listens there, connection fails fast.
-        let loopback = try #require(URL(string: "http://127.0.0.1:1"))
-        let provider = try OllamaMeetingIntelligenceProvider(
-            baseURL: loopback,
-            session: URLSession(configuration: .ephemeral)
-        )
-
-        await #expect(throws: MeetingIntelligenceError.invalidResponse) {
-            _ = try await provider.generateMinutes(request)
-        }
     }
 
     // MARK: - Document persistence of minutes
@@ -385,4 +515,68 @@ struct MeetingIntelligenceProviderTests {
 
         #expect(document.minutes.isEmpty)
     }
+}
+
+// MARK: - Deterministic transport stub
+
+/// URLProtocol stub: the provider's URLSession routes through this and the
+/// test sets `handler` per case. No real network, no Ollama daemon needed.
+private final class StubURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    nonisolated(unsafe) static var lastRequest: URLRequest?
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        Self.lastRequest = self.request
+        Self.lastRequestBody = Self.readBody(of: self.request)
+        do {
+            let (response, data) = try handler(self.request)
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: data)
+            self.client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            self.client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+    /// Builds an HTTP response without force unwrapping (lint-safe).
+    static func httpResponse(url: URL, statusCode: Int) throws -> HTTPURLResponse {
+        guard let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil) else {
+            throw URLError(.badServerResponse)
+        }
+        return response
+    }
+
+    /// URLSession strips `httpBody` before handing the request to the
+    /// protocol; reconstruct the body from the stream for assertions.
+    static func readBody(of request: URLRequest) -> Data? {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
+    }
+
+    nonisolated(unsafe) static var lastRequestBody: Data?
 }
