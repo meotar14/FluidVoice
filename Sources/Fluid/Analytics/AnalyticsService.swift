@@ -14,12 +14,21 @@ final class AnalyticsService {
     }
 
     func bootstrap() {
+        // Meo product policy: inherited analytics/telemetry is disabled by
+        // default for the Meo product identity (see
+        // `FluidVoiceMeoProductPolicy`). The gate sits before initialization
+        // so no analytics context, database, identity or flush loop is ever
+        // created in Meo builds.
+        guard FluidVoiceMeoProductPolicy.analyticsEnabled else { return }
         self.submit { core, context in
             await core.bootstrap(context: context)
         }
     }
 
     func setEnabled(_ enabled: Bool) {
+        // Product-policy gate (defense in depth): the user preference alone
+        // must never be able to enable analytics in Meo.
+        guard FluidVoiceMeoProductPolicy.analyticsEnabled else { return }
         let consentGeneration = self.consentGate.advance()
         let context = Self.context(enabled: enabled, consentGeneration: consentGeneration)
         Task.detached(priority: .background) { [core] in
@@ -126,6 +135,9 @@ final class AnalyticsService {
     private func submit(
         _ operation: @escaping @Sendable (AnalyticsCore, AnalyticsContext) async -> Void
     ) {
+        // Product-policy gate (defense in depth): no analytics submission path
+        // may run in Meo, even if a caller bypasses bootstrap/setEnabled.
+        guard FluidVoiceMeoProductPolicy.analyticsEnabled else { return }
         let context = Self.context(
             enabled: SettingsStore.shared.shareAnonymousAnalytics,
             consentGeneration: self.consentGate.currentGeneration
