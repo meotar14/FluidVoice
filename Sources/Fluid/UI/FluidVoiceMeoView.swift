@@ -7,12 +7,40 @@ final class FluidVoiceMeoViewModel: ObservableObject {
     @Published private(set) var documents: [FluidVoiceMeoDocument] = []
     @Published var selectedMeetingID: UUID?
     @Published private(set) var isImporting = false
+    @Published private(set) var isTranscribing = false
     @Published var errorMessage: String?
 
     let repository: FluidVoiceMeoFileMeetingRepository
 
-    init(repository: FluidVoiceMeoFileMeetingRepository = .applicationRepository()) {
+    private let injectedEngine: MeetingTranscriptionEngine?
+    private let model: String
+    private let language: String
+
+    init(
+        repository: FluidVoiceMeoFileMeetingRepository = .applicationRepository(),
+        engine: MeetingTranscriptionEngine? = nil,
+        model: String? = nil,
+        language: String = ""
+    ) {
         self.repository = repository
+        self.injectedEngine = engine
+        self.model = model ?? Self.defaultModelName
+        self.language = language
+    }
+
+    /// The transcription engine. The default adapts the app's selected upstream
+    /// STT provider (Whisper, Parakeet, ...) via `FluidVoiceProviderAdapter`.
+    /// Lazily created so tests that never transcribe do not touch app services.
+    private lazy var engine: MeetingTranscriptionEngine = {
+        self.injectedEngine ?? FluidVoiceProviderAdapter(
+            provider: AppServices.shared.asr.fileTranscriptionProvider,
+            engineVersion: nil
+        )
+    }()
+
+    private static var defaultModelName: String {
+        let selected = SettingsStore.shared.selectedSpeechModel
+        return selected.whisperModelFile ?? selected.rawValue
     }
 
     var selectedDocument: FluidVoiceMeoDocument? {
@@ -47,6 +75,47 @@ final class FluidVoiceMeoViewModel: ObservableObject {
             let document = try await self.repository.importMedia(at: url, title: title)
             self.documents = try await self.repository.listDocuments()
             self.selectedMeetingID = document.meeting.id
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Step 4d pipeline: resolve the stored source media, transcribe through
+    /// the meeting engine, convert the result into an immutable raw artifact,
+    /// append it to the document, and persist via the repository. On failure
+    /// nothing is persisted and a previous valid artifact is never touched.
+    func transcribeSelectedMeeting() async {
+        guard !self.isTranscribing, !self.isImporting else { return }
+        guard let document = self.selectedDocument else { return }
+        guard !document.transcripts.contains(where: { $0.kind == .raw }) else {
+            self.errorMessage = "This meeting already has a raw transcript."
+            return
+        }
+
+        self.isTranscribing = true
+        self.errorMessage = nil
+        defer { self.isTranscribing = false }
+
+        do {
+            let mediaURL = try await self.repository.storedMediaURL(for: document)
+            let request = MeetingTranscriptionRequest(
+                sourceURL: mediaURL,
+                model: self.model,
+                language: self.language
+            )
+            let transcript = try await self.engine.transcribe(request)
+            let artifact = try MeetingTranscriptArtifactFactory.makeRawArtifact(
+                meetingID: document.meeting.id,
+                sourceSHA256: document.meeting.source.sha256,
+                transcript: transcript
+            )
+            let updatedDocument = try FluidVoiceMeoDocument(
+                schemaVersion: document.schemaVersion,
+                meeting: document.meeting,
+                transcripts: document.transcripts + [artifact]
+            )
+            try await self.repository.save(updatedDocument)
+            self.documents = try await self.repository.listDocuments()
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -204,11 +273,26 @@ struct FluidVoiceMeoView: View {
                     self.metadataCard(document)
 
                     if document.transcripts.isEmpty {
-                        ContentUnavailableView(
-                            "Ready for transcription",
-                            systemImage: "waveform",
-                            description: Text("The original file is stored locally. STT processing will be connected in the next step.")
-                        )
+                        ContentUnavailableView {
+                            Label("Ready for transcription", systemImage: "waveform")
+                        } description: {
+                            Text("The original file is stored locally. Transcribe it to create the auditable raw transcript.")
+                        } actions: {
+                            if self.model.isTranscribing {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Transcribing…")
+                                }
+                            } else {
+                                Button {
+                                    Task { await self.model.transcribeSelectedMeeting() }
+                                } label: {
+                                    Label("Transcribe", systemImage: "waveform.badge.magnifyingglass")
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
                         .frame(maxWidth: .infinity, minHeight: 220)
                     } else {
                         self.transcriptSection(document)

@@ -102,6 +102,25 @@ struct MeetingTranscriptArtifactFactoryTests {
         #expect(artifact.provenance.sourceSHA256 == self.sourceHash)
     }
 
+    @Test func usesDetectedLanguageWhenLanguagePinIsEmpty() throws {
+        let transcript = MeetingTranscript(
+            language: "",
+            detectedLanguage: "sk",
+            segments: [
+                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Text."),
+            ],
+            backend: MeetingTranscriptBackendMetadata(engine: "e", engineVersion: nil, model: "m")
+        )
+
+        let artifact = try MeetingTranscriptArtifactFactory.makeRawArtifact(
+            meetingID: UUID(),
+            sourceSHA256: self.sourceHash,
+            transcript: transcript
+        )
+
+        #expect(artifact.provenance.language == "sk")
+    }
+
     @Test func producedArtifactEmbedsIntoValidDocument() throws {
         let meeting = FluidVoiceMeoMeeting(
             title: "Porada",

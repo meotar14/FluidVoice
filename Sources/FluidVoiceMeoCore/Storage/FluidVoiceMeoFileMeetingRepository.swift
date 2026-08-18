@@ -6,6 +6,8 @@ public enum FluidVoiceMeoStorageError: Error, Equatable, Sendable {
     case meetingNotFound(UUID)
     case corruptDocument(UUID)
     case immutableSourceMismatch(UUID)
+    case mediaNotFound(UUID)
+    case mediaIsNotRegularFile(UUID)
 }
 
 public actor FluidVoiceMeoFileMeetingRepository {
@@ -43,7 +45,7 @@ public actor FluidVoiceMeoFileMeetingRepository {
         do {
             let mediaDirectoryURL = stagingURL.appending(path: Self.mediaDirectoryName, directoryHint: .isDirectory)
             try self.createPrivateDirectory(at: mediaDirectoryURL)
-            let storedMediaURL = mediaDirectoryURL.appending(path: self.storedMediaFileName(for: sourceURL))
+            let storedMediaURL = mediaDirectoryURL.appending(path: self.storedMediaFileName(originalFileName: sourceURL.lastPathComponent))
             try self.fileManager.copyItem(at: sourceURL, to: storedMediaURL)
             try self.setPrivateFilePermissions(at: storedMediaURL)
 
@@ -115,6 +117,25 @@ public actor FluidVoiceMeoFileMeetingRepository {
         self.meetingsURL.appending(path: id.uuidString, directoryHint: .isDirectory)
     }
 
+    /// Resolves the stored original source media file for a meeting document.
+    /// The name is derived deterministically from the original file name, so no
+    /// directory listing is required. Throws when the file is missing or is not
+    /// a regular file (e.g. replaced by a symlink).
+    public func storedMediaURL(for document: FluidVoiceMeoDocument) throws -> URL {
+        let mediaDirectoryURL = self.meetingDirectoryURL(for: document.meeting.id)
+            .appending(path: Self.mediaDirectoryName, directoryHint: .isDirectory)
+        let mediaURL = mediaDirectoryURL
+            .appending(path: self.storedMediaFileName(originalFileName: document.meeting.source.originalFileName))
+        guard self.fileManager.fileExists(atPath: mediaURL.path) else {
+            throw FluidVoiceMeoStorageError.mediaNotFound(document.meeting.id)
+        }
+        let values = try mediaURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw FluidVoiceMeoStorageError.mediaIsNotRegularFile(document.meeting.id)
+        }
+        return mediaURL
+    }
+
     private var meetingsURL: URL {
         self.rootURL.appending(path: "meetings", directoryHint: .isDirectory)
     }
@@ -126,8 +147,9 @@ public actor FluidVoiceMeoFileMeetingRepository {
         }
     }
 
-    private func storedMediaFileName(for sourceURL: URL) -> String {
-        let fileExtension = sourceURL.pathExtension
+    private func storedMediaFileName(originalFileName: String) -> String {
+        let fileExtension = (originalFileName as NSString)
+            .pathExtension
             .lowercased()
             .filter { $0.isASCII && $0.isLetter || $0.isNumber }
         return fileExtension.isEmpty ? "original" : "original.\(fileExtension)"

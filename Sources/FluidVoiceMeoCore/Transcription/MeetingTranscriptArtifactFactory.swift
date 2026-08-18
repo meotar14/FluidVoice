@@ -31,11 +31,17 @@ public enum MeetingTranscriptArtifactFactory {
             )
         }
 
+        // The effective language: an explicit pin wins; otherwise the backend's
+        // detected language is preserved so auto-detected runs stay auditable.
+        let effectiveLanguage = transcript.language.isEmpty
+            ? (transcript.detectedLanguage ?? "")
+            : transcript.language
+
         let provenance = FluidVoiceMeoTranscriptionProvenance(
             engine: transcript.backend.engine,
             engineVersion: transcript.backend.engineVersion,
             model: transcript.backend.model,
-            language: transcript.language,
+            language: effectiveLanguage,
             sourceSHA256: sourceSHA256
         )
 

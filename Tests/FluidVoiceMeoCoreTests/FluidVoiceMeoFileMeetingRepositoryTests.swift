@@ -92,6 +92,44 @@ struct FluidVoiceMeoFileMeetingRepositoryTests {
         }
     }
 
+    @Test func storedMediaURLResolvesTheStoredOriginalFile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storageURL)
+        let document = try await repository.importMedia(at: fixture.sourceURL, title: "Porada")
+
+        let mediaURL = try await repository.storedMediaURL(for: document)
+
+        #expect(mediaURL.lastPathComponent == "original.m4a")
+        #expect(try Data(contentsOf: mediaURL) == Data("hello".utf8))
+    }
+
+    @Test func storedMediaURLThrowsWhenStoredFileIsMissing() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storageURL)
+        let document = try await repository.importMedia(at: fixture.sourceURL, title: "Porada")
+        try FileManager.default.removeItem(at: try await repository.storedMediaURL(for: document))
+
+        await #expect(throws: FluidVoiceMeoStorageError.mediaNotFound(document.meeting.id)) {
+            try await repository.storedMediaURL(for: document)
+        }
+    }
+
+    @Test func storedMediaURLRejectsNonRegularStoredFile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storageURL)
+        let document = try await repository.importMedia(at: fixture.sourceURL, title: "Porada")
+        let mediaURL = try await repository.storedMediaURL(for: document)
+        try FileManager.default.removeItem(at: mediaURL)
+        try FileManager.default.createSymbolicLink(at: mediaURL, withDestinationURL: fixture.sourceURL)
+
+        await #expect(throws: FluidVoiceMeoStorageError.mediaIsNotRegularFile(document.meeting.id)) {
+            try await repository.storedMediaURL(for: document)
+        }
+    }
+
     private func permissions(of url: URL) throws -> Int {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return try #require(attributes[.posixPermissions] as? Int) & 0o777
