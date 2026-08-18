@@ -4,6 +4,8 @@ Auditovaný stav: 2026-08-13
 Pracovná vetva: `fluidvoice-meo/bootstrap-audit`
 Rozsah: audit, návrh, oprava upstream test baseline a prvý izolovaný feature krok; bez merge do `main`, pushu a release.
 
+> Cross-reference: upstream integration, release model and product identity are documented in [UPSTREAM_AND_RELEASE_STRATEGY.md](UPSTREAM_AND_RELEASE_STRATEGY.md).
+
 ## Executive summary
 
 FluidVoice je vhodný základ pre FluidVoice Meo, ak akceptujeme GPLv3 a nebudeme stavať Meeting Mode priamo na krátko-žijúcom dictation flow. Upstream už obsahuje import súboru, Whisper, lokálne modely, file diarization, provider vrstvu a Ollama-compatible LLM transport. Chýba však produkčný meeting dátový model, oddelený raw/clean transcript, auditovateľná terminologická korekcia, meeting intelligence so source references a bezpečný dlhodobý storage.
