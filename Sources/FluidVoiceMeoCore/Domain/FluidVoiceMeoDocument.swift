@@ -45,6 +45,31 @@ public struct FluidVoiceMeoMediaSource: Codable, Hashable, Sendable {
     }
 }
 
+/// One audited replacement applied while producing a cleaned transcript.
+/// Records the exact raw span that was replaced and the rule that produced
+/// the replacement, so every clean change is traceable back to its source.
+public struct FluidVoiceMeoTranscriptCorrection: Codable, Hashable, Sendable, Identifiable {
+    public let id: UUID
+    public let ruleID: String
+    public let originalText: String
+    public let replacementText: String
+    public let confidence: Double?
+
+    public init(
+        id: UUID = UUID(),
+        ruleID: String,
+        originalText: String,
+        replacementText: String,
+        confidence: Double? = nil
+    ) {
+        self.id = id
+        self.ruleID = ruleID
+        self.originalText = originalText
+        self.replacementText = replacementText
+        self.confidence = confidence
+    }
+}
+
 public struct FluidVoiceMeoTranscriptSegment: Codable, Hashable, Sendable, Identifiable {
     public let id: UUID
     public let index: Int
@@ -53,6 +78,9 @@ public struct FluidVoiceMeoTranscriptSegment: Codable, Hashable, Sendable, Ident
     public let text: String
     public let speakerLabel: String?
     public let sourceSegmentIDs: [UUID]
+    /// Audited patches applied to produce this (cleaned) segment. Raw segments
+    /// always carry an empty array.
+    public let corrections: [FluidVoiceMeoTranscriptCorrection]
 
     public init(
         id: UUID = UUID(),
@@ -61,7 +89,8 @@ public struct FluidVoiceMeoTranscriptSegment: Codable, Hashable, Sendable, Ident
         endMilliseconds: Int64,
         text: String,
         speakerLabel: String? = nil,
-        sourceSegmentIDs: [UUID] = []
+        sourceSegmentIDs: [UUID] = [],
+        corrections: [FluidVoiceMeoTranscriptCorrection] = []
     ) {
         self.id = id
         self.index = index
@@ -70,6 +99,25 @@ public struct FluidVoiceMeoTranscriptSegment: Codable, Hashable, Sendable, Ident
         self.text = text
         self.speakerLabel = speakerLabel
         self.sourceSegmentIDs = sourceSegmentIDs
+        self.corrections = corrections
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, index, startMilliseconds, endMilliseconds, text, speakerLabel, sourceSegmentIDs, corrections
+    }
+
+    /// Backward-compatible decoding: documents written before the
+    /// `corrections` field existed decode with an empty correction list.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.index = try container.decode(Int.self, forKey: .index)
+        self.startMilliseconds = try container.decode(Int64.self, forKey: .startMilliseconds)
+        self.endMilliseconds = try container.decode(Int64.self, forKey: .endMilliseconds)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.speakerLabel = try container.decodeIfPresent(String.self, forKey: .speakerLabel)
+        self.sourceSegmentIDs = try container.decodeIfPresent([UUID].self, forKey: .sourceSegmentIDs) ?? []
+        self.corrections = try container.decodeIfPresent([FluidVoiceMeoTranscriptCorrection].self, forKey: .corrections) ?? []
     }
 }
 

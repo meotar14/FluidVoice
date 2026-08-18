@@ -39,6 +39,9 @@
 		F00D00000000000000000013 /* MeetingTranscriptArtifactFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000012 /* MeetingTranscriptArtifactFactory.swift */; };
 		F00D00000000000000000015 /* MeetingTranscriptArtifactFactoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000014 /* MeetingTranscriptArtifactFactoryTests.swift */; };
 		F00D00000000000000000019 /* FluidVoiceProviderAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000018 /* FluidVoiceProviderAdapterTests.swift */; };
+		F00D0000000000000000001A /* FluidVoiceMeoTerminology.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000001B /* FluidVoiceMeoTerminology.swift */; };
+		F00D0000000000000000001C /* TranscriptCleanupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000001D /* TranscriptCleanupService.swift */; };
+		F00D00000000000000000020 /* TranscriptCleanupServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000021 /* TranscriptCleanupServiceTests.swift */; };
 		86CAA2D4EF18433096185602 /* LLMClientRequestBodyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343B29013F4441D6A797D12D /* LLMClientRequestBodyTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -94,6 +97,9 @@
 		F00D00000000000000000012 /* MeetingTranscriptArtifactFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingTranscriptArtifactFactory.swift; sourceTree = "<group>"; };
 		F00D00000000000000000014 /* MeetingTranscriptArtifactFactoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingTranscriptArtifactFactoryTests.swift; sourceTree = "<group>"; };
 		F00D00000000000000000018 /* FluidVoiceProviderAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceProviderAdapterTests.swift; sourceTree = "<group>"; };
+		F00D0000000000000000001B /* FluidVoiceMeoTerminology.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoTerminology.swift; sourceTree = "<group>"; };
+		F00D0000000000000000001D /* TranscriptCleanupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCleanupService.swift; sourceTree = "<group>"; };
+		F00D00000000000000000021 /* TranscriptCleanupServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCleanupServiceTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -211,6 +217,8 @@
 				F00D00000000000000000006 /* Domain */,
 				F00D0000000000000000000C /* Storage */,
 				F00D00000000000000000016 /* Transcription */,
+				F00D0000000000000000001E /* Terminology */,
+				F00D0000000000000000001F /* Pipeline */,
 			);
 			path = Sources/FluidVoiceMeoCore;
 			sourceTree = "<group>";
@@ -229,6 +237,7 @@
 				F00D00000000000000000004 /* FluidVoiceMeoDocumentTests.swift */,
 				F00D0000000000000000000B /* FluidVoiceMeoFileMeetingRepositoryTests.swift */,
 				F00D00000000000000000014 /* MeetingTranscriptArtifactFactoryTests.swift */,
+				F00D00000000000000000021 /* TranscriptCleanupServiceTests.swift */,
 			);
 			path = FluidVoiceMeoCoreTests;
 			sourceTree = "<group>";
@@ -248,6 +257,22 @@
 				F00D0000000000000000000A /* FluidVoiceMeoFileMeetingRepository.swift */,
 			);
 			path = Storage;
+			sourceTree = "<group>";
+		};
+		F00D0000000000000000001E /* Terminology */ = {
+			isa = PBXGroup;
+			children = (
+				F00D0000000000000000001B /* FluidVoiceMeoTerminology.swift */,
+			);
+			path = Terminology;
+			sourceTree = "<group>";
+		};
+		F00D0000000000000000001F /* Pipeline */ = {
+			isa = PBXGroup;
+			children = (
+				F00D0000000000000000001D /* TranscriptCleanupService.swift */,
+			);
+			path = Pipeline;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -374,6 +399,8 @@
 				F00D00000000000000000008 /* FluidVoiceMeoFileMeetingRepository.swift in Sources */,
 				F00D00000000000000000011 /* MeetingTranscription.swift in Sources */,
 				F00D00000000000000000013 /* MeetingTranscriptArtifactFactory.swift in Sources */,
+				F00D0000000000000000001A /* FluidVoiceMeoTerminology.swift in Sources */,
+				F00D0000000000000000001C /* TranscriptCleanupService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -400,6 +427,7 @@
 				F00D0000000000000000000D /* FluidVoiceMeoViewModelTests.swift in Sources */,
 				F00D00000000000000000015 /* MeetingTranscriptArtifactFactoryTests.swift in Sources */,
 				F00D00000000000000000019 /* FluidVoiceProviderAdapterTests.swift in Sources */,
+				F00D00000000000000000020 /* TranscriptCleanupServiceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

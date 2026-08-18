@@ -8,6 +8,7 @@ final class FluidVoiceMeoViewModel: ObservableObject {
     @Published var selectedMeetingID: UUID?
     @Published private(set) var isImporting = false
     @Published private(set) var isTranscribing = false
+    @Published private(set) var isCleaning = false
     @Published var errorMessage: String?
 
     let repository: FluidVoiceMeoFileMeetingRepository
@@ -113,6 +114,43 @@ final class FluidVoiceMeoViewModel: ObservableObject {
                 schemaVersion: document.schemaVersion,
                 meeting: document.meeting,
                 transcripts: document.transcripts + [artifact]
+            )
+            try await self.repository.save(updatedDocument)
+            self.documents = try await self.repository.listDocuments()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Step 5: produce a conservative cleaned transcript from the raw one via
+    /// `TranscriptCleanupService`, seeded with the upstream Custom Dictionary.
+    /// The raw artifact is never mutated; cleaned segments reference raw IDs.
+    func createCleanTranscript() async {
+        guard !self.isCleaning, !self.isTranscribing, !self.isImporting else { return }
+        guard let document = self.selectedDocument else { return }
+        guard let rawArtifact = document.transcripts.first(where: { $0.kind == .raw }) else { return }
+        guard !document.transcripts.contains(where: { $0.kind == .cleaned }) else {
+            self.errorMessage = "This meeting already has a clean transcript."
+            return
+        }
+
+        self.isCleaning = true
+        self.errorMessage = nil
+        defer { self.isCleaning = false }
+
+        do {
+            let terminology = FluidVoiceMeoTerminologyDictionary.seededFromCustomDictionary()
+            guard let cleanedArtifact = try TranscriptCleanupService.makeCleanArtifact(
+                from: rawArtifact,
+                terminology: terminology
+            ) else {
+                self.errorMessage = "No conservative corrections were produced; the transcript is already clean."
+                return
+            }
+            let updatedDocument = try FluidVoiceMeoDocument(
+                schemaVersion: document.schemaVersion,
+                meeting: document.meeting,
+                transcripts: document.transcripts + [cleanedArtifact]
             )
             try await self.repository.save(updatedDocument)
             self.documents = try await self.repository.listDocuments()
@@ -342,15 +380,51 @@ struct FluidVoiceMeoView: View {
 
     private func transcriptSection(_ document: FluidVoiceMeoDocument) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Transcripts")
-                .font(.title2.weight(.semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text("Transcripts")
+                    .font(.title2.weight(.semibold))
+                Spacer()
+                if document.transcripts.contains(where: { $0.kind == .raw }),
+                   !document.transcripts.contains(where: { $0.kind == .cleaned })
+                {
+                    if self.model.isCleaning {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Cleaning…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button {
+                            Task { await self.model.createCleanTranscript() }
+                        } label: {
+                            Label("Create clean transcript", systemImage: "wand.and.stars")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
             ForEach(document.transcripts) { artifact in
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(artifact.kind == .raw ? "Raw transcript" : "Clean transcript")
-                        .font(.headline)
+                    HStack {
+                        Text(artifact.kind == .raw ? "Raw transcript" : "Clean transcript")
+                            .font(.headline)
+                        if artifact.kind == .cleaned {
+                            Text("\(artifact.segments.map(\.corrections.count).reduce(0, +)) correction(s)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     ForEach(artifact.segments) { segment in
-                        Text(segment.text)
-                            .textSelection(.enabled)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(segment.text)
+                                .textSelection(.enabled)
+                            if !segment.corrections.isEmpty {
+                                Text("\(segment.corrections.count) rule-based fix(es) · source \(segment.sourceSegmentIDs.count) segment(s)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 .padding(16)
