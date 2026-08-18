@@ -93,6 +93,82 @@ struct FluidVoiceMeoDocumentTests {
         }
     }
 
+
+    // MARK: - Step 9 speaker persistence
+
+    @Test func speakerNamesRoundTripThroughEncoder() throws {
+        var document = try self.makeDocument()
+        document = try document.withSpeakerNames(["Speaker 1": "Laco", "Speaker 2": "Martin"])
+        let data = try JSONEncoder().encode(document)
+        let decoded = try JSONDecoder().decode(FluidVoiceMeoDocument.self, from: data)
+        #expect(decoded.speakerNames == ["Speaker 1": "Laco", "Speaker 2": "Martin"])
+        #expect(decoded.displayName(forSpeakerLabel: "Speaker 1") == "Laco")
+        #expect(decoded.displayName(forSpeakerLabel: "Unmapped") == "Unmapped")
+    }
+
+    @Test func legacyDocumentWithoutSpeakerNamesKeyDecodes() throws {
+        var document = try self.makeDocument()
+        document = try document.withSpeakerNames(["Speaker 1": "Laco"])
+        let json = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(document))
+        var object = try #require(json as? [String: Any])
+        object.removeValue(forKey: "speakerNames")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(FluidVoiceMeoDocument.self, from: legacyData)
+        #expect(decoded.speakerNames.isEmpty)
+    }
+
+    @Test func legacySegmentWithoutSpeakerLabelDecodesAsUnassigned() throws {
+        let document = try self.makeDocument()
+        let json = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(document))
+        var object = try #require(json as? [String: Any])
+        var transcripts = try #require(object["transcripts"] as? [[String: Any]])
+        var segments = try #require(transcripts[0]["segments"] as? [[String: Any]])
+        segments[0].removeValue(forKey: "speakerLabel")
+        transcripts[0]["segments"] = segments
+        object["transcripts"] = transcripts
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(FluidVoiceMeoDocument.self, from: legacyData)
+        #expect(decoded.transcripts[0].segments[0].speakerLabel == nil)
+    }
+
+    @Test func hasDiarizationReflectsSegmentLabels() throws {
+        let plain = try self.makeDocument()
+        #expect(plain.hasDiarization == false)
+        let meeting = self.makeMeeting()
+        let labeled = try FluidVoiceMeoDocument(
+            meeting: meeting,
+            transcripts: [
+                FluidVoiceMeoTranscriptArtifact(
+                    meetingID: meeting.id,
+                    kind: .raw,
+                    provenance: plain.transcripts[0].provenance,
+                    segments: [
+                        FluidVoiceMeoTranscriptSegment(
+                            index: 0,
+                            startMilliseconds: 0,
+                            endMilliseconds: 1_000,
+                            text: "Ahoj.",
+                            speakerLabel: "Speaker 1"
+                        ),
+                    ]
+                ),
+            ]
+        )
+        #expect(labeled.hasDiarization == true)
+    }
+
+    @Test func withSpeakerNamesPreservesTranscriptsMinutesAndMeeting() throws {
+        let document = try self.makeDocument()
+        let originalArtifact = document.transcripts[0]
+        let updated = try document.withSpeakerNames(["Speaker 1": "Laco"])
+        #expect(updated.meeting == document.meeting)
+        #expect(updated.transcripts == document.transcripts)
+        #expect(updated.minutes == document.minutes)
+        #expect(updated.schemaVersion == document.schemaVersion)
+        #expect(updated.speakerNames == ["Speaker 1": "Laco"])
+        #expect(updated.transcripts[0].id == originalArtifact.id)
+    }
+
     private func makeDocument(startMilliseconds: Int64 = 0, endMilliseconds: Int64 = 1000) throws -> FluidVoiceMeoDocument {
         let meeting = self.makeMeeting()
         return try FluidVoiceMeoDocument(

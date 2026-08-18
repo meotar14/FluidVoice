@@ -119,6 +119,22 @@ public struct FluidVoiceMeoTranscriptSegment: Codable, Hashable, Sendable, Ident
         self.sourceSegmentIDs = try container.decodeIfPresent([UUID].self, forKey: .sourceSegmentIDs) ?? []
         self.corrections = try container.decodeIfPresent([FluidVoiceMeoTranscriptCorrection].self, forKey: .corrections) ?? []
     }
+
+    /// Returns a copy of this segment with a new speaker label. All other
+    /// fields (id, index, timestamps, text, source references, corrections)
+    /// are preserved exactly.
+    public func withSpeakerLabel(_ label: String?) -> FluidVoiceMeoTranscriptSegment {
+        FluidVoiceMeoTranscriptSegment(
+            id: self.id,
+            index: self.index,
+            startMilliseconds: self.startMilliseconds,
+            endMilliseconds: self.endMilliseconds,
+            text: self.text,
+            speakerLabel: label,
+            sourceSegmentIDs: self.sourceSegmentIDs,
+            corrections: self.corrections
+        )
+    }
 }
 
 public struct FluidVoiceMeoTranscriptionProvenance: Codable, Hashable, Sendable {
@@ -260,18 +276,50 @@ public struct FluidVoiceMeoDocument: Codable, Hashable, Sendable {
     public let meeting: FluidVoiceMeoMeeting
     public let transcripts: [FluidVoiceMeoTranscriptArtifact]
     public let minutes: [FluidVoiceMeoMeetingMinutes]
+    /// Per-meeting speaker display names: diarization label (e.g. "Speaker 1")
+    /// mapped to a user-provided display name (e.g. "Laco"). Labels without an
+    /// entry render as themselves. Optional; documents without diarization
+    /// carry an empty mapping.
+    public let speakerNames: [String: String]
 
     public init(
         schemaVersion: FluidVoiceMeoSchemaVersion = .current,
         meeting: FluidVoiceMeoMeeting,
         transcripts: [FluidVoiceMeoTranscriptArtifact] = [],
-        minutes: [FluidVoiceMeoMeetingMinutes] = []
+        minutes: [FluidVoiceMeoMeetingMinutes] = [],
+        speakerNames: [String: String] = [:]
     ) throws {
         self.schemaVersion = schemaVersion
         self.meeting = meeting
         self.transcripts = transcripts
         self.minutes = minutes
+        self.speakerNames = speakerNames
         try self.validate()
+    }
+
+    /// Returns a copy of this document with the given speaker display names.
+    /// Everything else (schema version, meeting, transcripts, minutes) is
+    /// preserved exactly. Throws if the resulting document fails validation.
+    public func withSpeakerNames(_ names: [String: String]) throws -> FluidVoiceMeoDocument {
+        try FluidVoiceMeoDocument(
+            schemaVersion: self.schemaVersion,
+            meeting: self.meeting,
+            transcripts: self.transcripts,
+            minutes: self.minutes,
+            speakerNames: names
+        )
+    }
+
+    /// The display name to render for a diarization speaker label.
+    public func displayName(forSpeakerLabel label: String) -> String {
+        self.speakerNames[label] ?? label
+    }
+
+    /// True when any transcript segment carries a diarization speaker label.
+    public var hasDiarization: Bool {
+        self.transcripts.contains { artifact in
+            artifact.segments.contains { $0.speakerLabel != nil }
+        }
     }
 
     public func validate() throws {
@@ -342,12 +390,17 @@ public struct FluidVoiceMeoDocument: Codable, Hashable, Sendable {
         value.count == 64 && value.allSatisfy(\.isHexDigit)
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, meeting, transcripts, minutes, speakerNames
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.schemaVersion = try container.decode(FluidVoiceMeoSchemaVersion.self, forKey: .schemaVersion)
         self.meeting = try container.decode(FluidVoiceMeoMeeting.self, forKey: .meeting)
         self.transcripts = try container.decode([FluidVoiceMeoTranscriptArtifact].self, forKey: .transcripts)
         self.minutes = try container.decodeIfPresent([FluidVoiceMeoMeetingMinutes].self, forKey: .minutes) ?? []
+        self.speakerNames = try container.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:]
         try self.validate()
     }
 }

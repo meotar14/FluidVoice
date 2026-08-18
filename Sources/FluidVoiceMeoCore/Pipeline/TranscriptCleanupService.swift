@@ -53,6 +53,7 @@ public enum TranscriptCleanupService {
                     startMilliseconds: workingSegment.startMilliseconds,
                     endMilliseconds: workingSegment.endMilliseconds,
                     text: text,
+                    speakerLabel: workingSegment.speakerLabel,
                     sourceSegmentIDs: workingSegment.sourceSegmentIDs,
                     corrections: corrections
                 )
@@ -87,6 +88,9 @@ public enum TranscriptCleanupService {
         let startMilliseconds: Int64
         let endMilliseconds: Int64
         let text: String
+        /// Speaker attribution carried from the raw source segment(s). Merged
+        /// segments keep the label of their first source segment (deterministic).
+        let speakerLabel: String?
     }
 
     /// Merges consecutive segments whose trimmed text is identical into one
@@ -106,7 +110,8 @@ public enum TranscriptCleanupService {
                     sourceSegmentIDs: previous.sourceSegmentIDs + [segment.id],
                     startMilliseconds: previous.startMilliseconds,
                     endMilliseconds: segment.endMilliseconds,
-                    text: previous.text
+                    text: previous.text,
+                    speakerLabel: previous.speakerLabel
                 )
             } else {
                 result.append(
@@ -114,7 +119,8 @@ public enum TranscriptCleanupService {
                         sourceSegmentIDs: [segment.id],
                         startMilliseconds: segment.startMilliseconds,
                         endMilliseconds: segment.endMilliseconds,
-                        text: normalizedText
+                        text: normalizedText,
+                        speakerLabel: segment.speakerLabel
                     )
                 )
             }

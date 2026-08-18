@@ -10,25 +10,35 @@ final class FluidVoiceMeoViewModel: ObservableObject {
     @Published private(set) var isTranscribing = false
     @Published private(set) var isCleaning = false
     @Published private(set) var isGeneratingMinutes = false
+    @Published private(set) var isDiarizing = false
     @Published var errorMessage: String?
 
     let repository: FluidVoiceMeoFileMeetingRepository
 
     private let injectedEngine: MeetingTranscriptionEngine?
+    private let injectedDiarizationProvider: MeetingDiarizationProvider?
     private let model: String
     private let language: String
 
     init(
         repository: FluidVoiceMeoFileMeetingRepository = .applicationRepository(),
         engine: MeetingTranscriptionEngine? = nil,
+        diarizationProvider: MeetingDiarizationProvider? = nil,
         model: String? = nil,
         language: String = ""
     ) {
         self.repository = repository
         self.injectedEngine = engine
+        self.injectedDiarizationProvider = diarizationProvider
         self.model = model ?? Self.defaultModelName
         self.language = language
     }
+
+    /// The diarization provider. Defaults to the app's local
+    /// FluidAudio-backed adapter; injected in tests.
+    private lazy var diarizationProvider: MeetingDiarizationProvider = {
+        self.injectedDiarizationProvider ?? MeetingDiarizationProviderAdapter()
+    }()
 
     /// The transcription engine. The default adapts the app's selected upstream
     /// STT provider (Whisper, Parakeet, ...) via `FluidVoiceProviderAdapter`.
@@ -160,6 +170,83 @@ final class FluidVoiceMeoViewModel: ObservableObject {
         }
     }
 
+    /// Step 9: run LOCAL speaker diarization on the stored meeting media and
+    /// assign speaker labels to the raw transcript segments by timestamp
+    /// overlap (see `TranscriptDiarizationAssigner`).
+    ///
+    /// On failure (including "no speech detected") nothing is persisted and
+    /// the document stays untouched. Clean artifacts are NOT relabeled here:
+    /// regenerating a clean transcript propagates the raw speaker attribution
+    /// (TranscriptCleanupService carries `speakerLabel` from source segments).
+    func diarizeSelectedMeeting() async {
+        guard !self.isDiarizing, !self.isTranscribing, !self.isCleaning, !self.isImporting else { return }
+        guard let document = self.selectedDocument else { return }
+        guard document.transcripts.contains(where: { $0.kind == .raw }) else {
+            self.errorMessage = "Transcribe the meeting before running diarization."
+            return
+        }
+
+        self.isDiarizing = true
+        self.errorMessage = nil
+        defer { self.isDiarizing = false }
+
+        do {
+            let mediaURL = try await self.repository.storedMediaURL(for: document)
+            let turns = try await self.diarizationProvider.diarize(fileURL: mediaURL)
+            guard !turns.isEmpty else {
+                self.errorMessage = "No speakers detected in this recording; nothing was changed."
+                return
+            }
+
+            let updatedTranscripts = document.transcripts.map { artifact in
+                guard artifact.kind == .raw else { return artifact }
+                let assigned = TranscriptDiarizationAssigner.assignSpeakers(
+                    to: artifact.segments,
+                    turns: turns
+                )
+                guard assigned != artifact.segments else { return artifact }
+                return FluidVoiceMeoTranscriptArtifact(
+                    id: artifact.id,
+                    meetingID: artifact.meetingID,
+                    kind: artifact.kind,
+                    createdAt: artifact.createdAt,
+                    provenance: artifact.provenance,
+                    segments: assigned
+                )
+            }
+            let updatedDocument = try FluidVoiceMeoDocument(
+                schemaVersion: document.schemaVersion,
+                meeting: document.meeting,
+                transcripts: updatedTranscripts,
+                minutes: document.minutes,
+                speakerNames: document.speakerNames
+            )
+            try await self.repository.save(updatedDocument)
+            self.documents = try await self.repository.listDocuments()
+        } catch {
+            self.errorMessage = "Diarization failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Persist a per-meeting display name for a diarization speaker label
+    /// (e.g. "Speaker 1" -> "Laco"). An empty name removes the mapping.
+    func renameSpeaker(_ label: String, to displayName: String) async {
+        guard let document = self.selectedDocument else { return }
+        var names = document.speakerNames
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            names.removeValue(forKey: label)
+        } else {
+            names[label] = trimmed
+        }
+        do {
+            let updatedDocument = try document.withSpeakerNames(names)
+            try await self.repository.save(updatedDocument)
+            self.documents = try await self.repository.listDocuments()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
     /// Step 6: derive local meeting minutes (summary, decisions, action
     /// items) from the clean transcript (falling back to raw) via the local
     /// Ollama provider. Meeting content never leaves this machine.
@@ -224,6 +311,7 @@ struct FluidVoiceMeoView: View {
     @StateObject private var model: FluidVoiceMeoViewModel
     @State private var isFileImporterPresented = false
     @State private var highlightedSegmentID: UUID?
+    @State private var speakerRenameDrafts: [String: String] = [:]
     @Environment(\.theme) private var theme
 
     init() {
@@ -359,6 +447,9 @@ struct FluidVoiceMeoView: View {
                         }
 
                         self.metadataCard(document)
+                        if document.hasDiarization {
+                            self.speakersSection(document)
+                        }
 
                         if document.transcripts.isEmpty {
                             ContentUnavailableView {
@@ -444,6 +535,67 @@ struct FluidVoiceMeoView: View {
         )
     }
 
+    /// Per-meeting speaker display-name editing (Step 9). Lists the distinct
+    /// diarization speaker labels in first-appearance order; each has an
+    /// inline rename field persisted on submit. An empty name clears the
+    /// mapping and falls back to the raw label.
+    private func speakersSection(_ document: FluidVoiceMeoDocument) -> some View {
+        let labels = Self.distinctSpeakerLabels(in: document)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Speakers")
+                .font(.title2.weight(.semibold))
+            ForEach(labels, id: \.self) { label in
+                HStack {
+                    Text(label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 110, alignment: .leading)
+                    TextField(
+                        "Display name",
+                        text: Binding(
+                            get: { self.speakerRenameDrafts[label] ?? document.speakerNames[label] ?? "" },
+                            set: { self.speakerRenameDrafts[label] = $0 }
+                        )
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                    .onSubmit {
+                        let draft = self.speakerRenameDrafts[label] ?? ""
+                        Task {
+                            await self.model.renameSpeaker(label, to: draft)
+                            self.speakerRenameDrafts[label] = nil
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(self.theme.palette.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.5), lineWidth: 1)
+                )
+        )
+    }
+
+    /// Distinct diarization speaker labels in raw-transcript order of first
+    /// appearance.
+    private static func distinctSpeakerLabels(in document: FluidVoiceMeoDocument) -> [String] {
+        var seen: Set<String> = []
+        var order: [String] = []
+        for artifact in document.transcripts where artifact.kind == .raw {
+            for segment in artifact.segments {
+                if let label = segment.speakerLabel, seen.insert(label).inserted {
+                    order.append(label)
+                }
+            }
+        }
+        return order
+    }
+
     private func transcriptSection(
         _ document: FluidVoiceMeoDocument,
         highlightedSegmentID: UUID?,
@@ -471,6 +623,24 @@ struct FluidVoiceMeoView: View {
                             Label("Create clean transcript", systemImage: "wand.and.stars")
                         }
                         .buttonStyle(.bordered)
+                    }
+                }
+                if document.transcripts.contains(where: { $0.kind == .raw }) {
+                    if self.model.isDiarizing {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Diarizing…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button {
+                            Task { await self.model.diarizeSelectedMeeting() }
+                        } label: {
+                            Label("Diarize speakers", systemImage: "person.2.wave.2")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(document.transcripts.isEmpty)
                     }
                 }
                 if document.minutes.allSatisfy({ $0.meetingID != document.meeting.id }) {
@@ -508,6 +678,11 @@ struct FluidVoiceMeoView: View {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(artifact.segments) { segment in
                             VStack(alignment: .leading, spacing: 2) {
+                                if let speakerLabel = segment.speakerLabel {
+                                    Text(document.displayName(forSpeakerLabel: speakerLabel))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.fluidGreen)
+                                }
                                 Text(Self.timeRangeLabel(segment))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

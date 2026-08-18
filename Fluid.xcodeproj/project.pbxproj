@@ -47,6 +47,9 @@
 		F00D00000000000000000027 /* MeetingIntelligenceProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000028 /* MeetingIntelligenceProviderTests.swift */; };
 		F00D00000000000000000029 /* FluidVoiceMeoPrivacyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000002A /* FluidVoiceMeoPrivacyTests.swift */; };
 		F00D0000000000000000002B /* ProductIdentityIsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000002C /* ProductIdentityIsolationTests.swift */; };
+		F00D0000000000000000002D /* MeetingDiarizationProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000002E /* MeetingDiarizationProvider.swift */; };
+		F00D0000000000000000002F /* TranscriptDiarizationAssigner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000030 /* TranscriptDiarizationAssigner.swift */; };
+		F00D00000000000000000031 /* TranscriptDiarizationAssignerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000032 /* TranscriptDiarizationAssignerTests.swift */; };
 		86CAA2D4EF18433096185602 /* LLMClientRequestBodyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343B29013F4441D6A797D12D /* LLMClientRequestBodyTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -110,6 +113,9 @@
 		F00D00000000000000000028 /* MeetingIntelligenceProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingIntelligenceProviderTests.swift; sourceTree = "<group>"; };
 		F00D0000000000000000002A /* FluidVoiceMeoPrivacyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoPrivacyTests.swift; sourceTree = "<group>"; };
 		F00D0000000000000000002C /* ProductIdentityIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductIdentityIsolationTests.swift; sourceTree = "<group>"; };
+		F00D0000000000000000002E /* MeetingDiarizationProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingDiarizationProvider.swift; sourceTree = "<group>"; };
+		F00D00000000000000000030 /* TranscriptDiarizationAssigner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptDiarizationAssigner.swift; sourceTree = "<group>"; };
+		F00D00000000000000000032 /* TranscriptDiarizationAssignerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptDiarizationAssignerTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -252,6 +258,7 @@
 				F00D00000000000000000028 /* MeetingIntelligenceProviderTests.swift */,
 				F00D0000000000000000002A /* FluidVoiceMeoPrivacyTests.swift */,
 				F00D0000000000000000002C /* ProductIdentityIsolationTests.swift */,
+				F00D00000000000000000032 /* TranscriptDiarizationAssignerTests.swift */,
 			);
 			path = FluidVoiceMeoCoreTests;
 			sourceTree = "<group>";
@@ -294,6 +301,8 @@
 			children = (
 				F00D00000000000000000023 /* MeetingIntelligenceProvider.swift */,
 				F00D00000000000000000025 /* OllamaMeetingIntelligenceProvider.swift */,
+				F00D0000000000000000002E /* MeetingDiarizationProvider.swift */,
+				F00D00000000000000000030 /* TranscriptDiarizationAssigner.swift */,
 			);
 			path = Intelligence;
 			sourceTree = "<group>";
@@ -426,6 +435,8 @@
 				F00D0000000000000000001C /* TranscriptCleanupService.swift in Sources */,
 				F00D00000000000000000022 /* MeetingIntelligenceProvider.swift in Sources */,
 				F00D00000000000000000024 /* OllamaMeetingIntelligenceProvider.swift in Sources */,
+				F00D0000000000000000002D /* MeetingDiarizationProvider.swift in Sources */,
+				F00D0000000000000000002F /* TranscriptDiarizationAssigner.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -456,6 +467,7 @@
 				F00D00000000000000000027 /* MeetingIntelligenceProviderTests.swift in Sources */,
 				F00D00000000000000000029 /* FluidVoiceMeoPrivacyTests.swift in Sources */,
 				F00D0000000000000000002B /* ProductIdentityIsolationTests.swift in Sources */,
+				F00D00000000000000000031 /* TranscriptDiarizationAssignerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

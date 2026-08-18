@@ -289,4 +289,44 @@ struct TranscriptCleanupServiceTests {
             )
         }
     }
+
+    @Test func cleanArtifactPreservesSpeakerAttribution() throws {
+        let raw = self.makeRawArtifact(segments: [
+            FluidVoiceMeoTranscriptSegment(
+                index: 0,
+                startMilliseconds: 0,
+                endMilliseconds: 1_000,
+                text: "Používame akcionarsky system.",
+                speakerLabel: "Speaker 1"
+            ),
+            FluidVoiceMeoTranscriptSegment(
+                index: 1,
+                startMilliseconds: 1_000,
+                endMilliseconds: 2_000,
+                text: "Pokračujme.",
+                speakerLabel: "Speaker 2"
+            ),
+        ])
+        let terminology = FluidVoiceMeoTerminologyDictionary(terms: [
+            FluidVoiceMeoTerminologyTerm(
+                ruleID: "vendor-v1",
+                canonical: "akcionársky systém",
+                aliases: ["akcionarsky system"],
+                scope: .customerVendor,
+                confidence: 0.9
+            ),
+        ])
+
+        let artifact = try TranscriptCleanupService.makeCleanArtifact(from: raw, terminology: terminology)
+        let cleaned = try #require(artifact)
+
+        #expect(cleaned.segments.count == 2)
+        #expect(cleaned.segments[0].speakerLabel == "Speaker 1")
+        #expect(cleaned.segments[1].speakerLabel == "Speaker 2")
+        // Source references and timestamps are unchanged by labeling.
+        #expect(cleaned.segments[0].sourceSegmentIDs == [raw.segments[0].id])
+        #expect(cleaned.segments[0].startMilliseconds == 0)
+        #expect(cleaned.segments[0].endMilliseconds == 1_000)
+    }
+
 }

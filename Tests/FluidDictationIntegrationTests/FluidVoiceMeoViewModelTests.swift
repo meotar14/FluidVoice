@@ -30,6 +30,40 @@ private final class StubMeetingTranscriptionEngine: MeetingTranscriptionEngine {
     }
 }
 
+
+/// Deterministic fake diarization provider for pipeline tests. Records every
+/// call so tests can prove the stored media URL reaches the provider, and can
+/// block on its first call to exercise the duplicate-concurrency guard.
+@MainActor
+private final class StubDiarizationProvider: MeetingDiarizationProvider {
+    var result: [FluidVoiceMeoSpeakerTurn]
+    var error: Error?
+    var blockOnFirstCall = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var calls: [URL] = []
+
+    init(result: [FluidVoiceMeoSpeakerTurn], error: Error? = nil) {
+        self.result = result
+        self.error = error
+    }
+
+    func diarize(fileURL: URL) async throws -> [FluidVoiceMeoSpeakerTurn] {
+        self.calls.append(fileURL)
+        if self.blockOnFirstCall, self.calls.count == 1 {
+            await withCheckedContinuation { self.continuation = $0 }
+        }
+        if let error {
+            throw error
+        }
+        return self.result
+    }
+
+    func unblock() {
+        self.continuation?.resume()
+        self.continuation = nil
+    }
+}
+
 private struct StubFailure: LocalizedError {
     let message: String
     var errorDescription: String? { self.message }
@@ -236,4 +270,190 @@ struct FluidVoiceMeoViewModelTests {
             backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
         )
     }
+
+    // MARK: - Step 9 diarization orchestration
+
+    @Test func diarizeAssignsSpeakersAndPersists() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(
+            result: MeetingTranscript(
+                language: "sk",
+                segments: [
+                    MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 4_000, text: "Začíname."),
+                    MeetingTranscriptSegment(startMilliseconds: 4_000, endMilliseconds: 9_000, text: "Pokračujeme."),
+                ],
+                backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
+            )
+        )
+        let diarizer = StubDiarizationProvider(result: [
+            FluidVoiceMeoSpeakerTurn(speakerLabel: "Speaker 1", startSeconds: 0, endSeconds: 5),
+            FluidVoiceMeoSpeakerTurn(speakerLabel: "Speaker 2", startSeconds: 5, endSeconds: 9),
+        ])
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            diarizationProvider: diarizer,
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        await model.diarizeSelectedMeeting()
+
+        #expect(diarizer.calls.count == 1)
+        let importedID = try #require(model.selectedMeetingID)
+        let expectedMediaURL = await repository.meetingDirectoryURL(for: importedID)
+            .appending(path: "media/original.m4a")
+        #expect(diarizer.calls[0] == expectedMediaURL)
+        let document = try #require(model.selectedDocument)
+        let raw = try #require(document.transcripts.first { $0.kind == .raw })
+        #expect(raw.segments[0].speakerLabel == "Speaker 1")
+        #expect(raw.segments[1].speakerLabel == "Speaker 2")
+
+        let reloaded = try await repository.loadDocument(id: importedID)
+        #expect(reloaded.transcripts.first { $0.kind == .raw }?.segments[0].speakerLabel == "Speaker 1")
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func diarizationFailureDoesNotPersistFakeState() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(result: Self.sampleTranscript())
+        let diarizer = StubDiarizationProvider(
+            result: [],
+            error: StubFailure(message: "no diarizer model")
+        )
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            diarizationProvider: diarizer,
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        await model.diarizeSelectedMeeting()
+
+        #expect(model.errorMessage == "Diarization failed: no diarizer model")
+        let document = try #require(model.selectedDocument)
+        let raw = try #require(document.transcripts.first { $0.kind == .raw })
+        #expect(raw.segments.allSatisfy { $0.speakerLabel == nil })
+        let importedID = try #require(model.selectedMeetingID)
+        let reloaded = try await repository.loadDocument(id: importedID)
+        #expect(reloaded.transcripts.first { $0.kind == .raw }?.segments.allSatisfy { $0.speakerLabel == nil } == true)
+
+        // A later successful run must still work.
+        diarizer.error = nil
+        diarizer.result = [FluidVoiceMeoSpeakerTurn(speakerLabel: "Speaker 1", startSeconds: 0, endSeconds: 2)]
+        model.errorMessage = nil
+        await model.diarizeSelectedMeeting()
+        #expect(model.selectedDocument?.transcripts.first { $0.kind == .raw }?.segments[0].speakerLabel == "Speaker 1")
+    }
+
+    @Test func diarizationNoSpeechLeavesDocumentUntouched() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(result: Self.sampleTranscript())
+        let diarizer = StubDiarizationProvider(result: [])
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            diarizationProvider: diarizer,
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        await model.diarizeSelectedMeeting()
+
+        #expect(model.errorMessage == "No speakers detected in this recording; nothing was changed.")
+        let document = try #require(model.selectedDocument)
+        #expect(document.transcripts.first { $0.kind == .raw }?.segments[0].speakerLabel == nil)
+    }
+
+    @Test func preventsDuplicateConcurrentDiarization() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(
+            result: MeetingTranscript(
+                language: "sk",
+                segments: [MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 2_000, text: "Ahoj.")],
+                backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
+            )
+        )
+        let diarizer = StubDiarizationProvider(result: [
+            FluidVoiceMeoSpeakerTurn(speakerLabel: "Speaker 1", startSeconds: 0, endSeconds: 2),
+        ])
+        diarizer.blockOnFirstCall = true
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            diarizationProvider: diarizer,
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        let first = Task { await model.diarizeSelectedMeeting() }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let second = Task { await model.diarizeSelectedMeeting() }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(diarizer.calls.count == 1)
+
+        diarizer.unblock()
+        await first.value
+        await second.value
+
+        #expect(diarizer.calls.count == 1)
+        #expect(model.selectedDocument?.transcripts.first { $0.kind == .raw }?.segments[0].speakerLabel == "Speaker 1")
+    }
+
+    @Test func speakerRenamePersistsAcrossReload() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(
+            result: MeetingTranscript(
+                language: "sk",
+                segments: [
+                    MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 4_000, text: "Začíname."),
+                    MeetingTranscriptSegment(startMilliseconds: 4_000, endMilliseconds: 9_000, text: "Pokračujeme."),
+                ],
+                backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
+            )
+        )
+        let diarizer = StubDiarizationProvider(result: [
+            FluidVoiceMeoSpeakerTurn(speakerLabel: "Speaker 1", startSeconds: 0, endSeconds: 5),
+            FluidVoiceMeoSpeakerTurn(speakerLabel: "Speaker 2", startSeconds: 5, endSeconds: 9),
+        ])
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(
+            repository: repository,
+            engine: engine,
+            diarizationProvider: diarizer,
+            model: "m"
+        )
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+        await model.diarizeSelectedMeeting()
+
+        await model.renameSpeaker("Speaker 1", to: "Laco")
+
+        #expect(model.selectedDocument?.speakerNames["Speaker 1"] == "Laco")
+        #expect(model.selectedDocument?.displayName(forSpeakerLabel: "Speaker 1") == "Laco")
+        #expect(model.selectedDocument?.displayName(forSpeakerLabel: "Speaker 2") == "Speaker 2")
+        let importedID = try #require(model.selectedMeetingID)
+        let reloaded = try await repository.loadDocument(id: importedID)
+        #expect(reloaded.speakerNames["Speaker 1"] == "Laco")
+    }
+
 }
