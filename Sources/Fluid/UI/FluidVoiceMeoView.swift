@@ -223,6 +223,7 @@ extension FluidVoiceMeoFileMeetingRepository {
 struct FluidVoiceMeoView: View {
     @StateObject private var model: FluidVoiceMeoViewModel
     @State private var isFileImporterPresented = false
+    @State private var highlightedSegmentID: UUID?
     @Environment(\.theme) private var theme
 
     init() {
@@ -347,46 +348,62 @@ struct FluidVoiceMeoView: View {
     @ViewBuilder
     private var detail: some View {
         if let document = model.selectedDocument {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(document.meeting.title)
-                            .font(.largeTitle.weight(.semibold))
-                        Text(document.meeting.createdAt, format: .dateTime.weekday().day().month().year().hour().minute())
-                            .foregroundStyle(.secondary)
-                    }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(document.meeting.title)
+                                .font(.largeTitle.weight(.semibold))
+                            Text(document.meeting.createdAt, format: .dateTime.weekday().day().month().year().hour().minute())
+                                .foregroundStyle(.secondary)
+                        }
 
-                    self.metadataCard(document)
+                        self.metadataCard(document)
 
-                    if document.transcripts.isEmpty {
-                        ContentUnavailableView {
-                            Label("Ready for transcription", systemImage: "waveform")
-                        } description: {
-                            Text("The original file is stored locally. Transcribe it to create the auditable raw transcript.")
-                        } actions: {
-                            if self.model.isTranscribing {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("Transcribing…")
+                        if document.transcripts.isEmpty {
+                            ContentUnavailableView {
+                                Label("Ready for transcription", systemImage: "waveform")
+                            } description: {
+                                Text("The original file is stored locally. Transcribe it to create the auditable raw transcript.")
+                            } actions: {
+                                if self.model.isTranscribing {
+                                    HStack(spacing: 10) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("Transcribing…")
+                                    }
+                                } else {
+                                    Button {
+                                        Task { await self.model.transcribeSelectedMeeting() }
+                                    } label: {
+                                        Label("Transcribe", systemImage: "waveform.badge.magnifyingglass")
+                                    }
+                                    .buttonStyle(.borderedProminent)
                                 }
-                            } else {
-                                Button {
-                                    Task { await self.model.transcribeSelectedMeeting() }
-                                } label: {
-                                    Label("Transcribe", systemImage: "waveform.badge.magnifyingglass")
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 220)
+                        } else {
+                            self.transcriptSection(
+                                document,
+                                highlightedSegmentID: self.highlightedSegmentID,
+                                jumpToSource: { segmentID in
+                                    withAnimation(.easeInOut(duration: 0.3)) {
+                                        proxy.scrollTo(segmentID, anchor: .center)
+                                    }
+                                    self.highlightedSegmentID = segmentID
                                 }
-                                .buttonStyle(.borderedProminent)
+                            )
+                            self.minutesSection(document) { segmentID in
+                                withAnimation(.easeInOut(duration: 0.3)) {
+                                    proxy.scrollTo(segmentID, anchor: .center)
+                                }
+                                self.highlightedSegmentID = segmentID
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                    } else {
-                        self.transcriptSection(document)
-                        self.minutesSection(document)
                     }
+                    .padding(28)
+                    .frame(maxWidth: 900, alignment: .leading)
                 }
-                .padding(28)
-                .frame(maxWidth: 900, alignment: .leading)
             }
         } else {
             ContentUnavailableView("Select a meeting", systemImage: "rectangle.and.hand.point.up.left")
@@ -427,7 +444,11 @@ struct FluidVoiceMeoView: View {
         )
     }
 
-    private func transcriptSection(_ document: FluidVoiceMeoDocument) -> some View {
+    private func transcriptSection(
+        _ document: FluidVoiceMeoDocument,
+        highlightedSegmentID: UUID?,
+        jumpToSource: @escaping (UUID) -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Transcripts")
@@ -482,15 +503,31 @@ struct FluidVoiceMeoView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    ForEach(artifact.segments) { segment in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(segment.text)
-                                .textSelection(.enabled)
-                            if !segment.corrections.isEmpty {
-                                Text("\(segment.corrections.count) rule-based fix(es) · source \(segment.sourceSegmentIDs.count) segment(s)")
+                    // LazyVStack keeps large (multi-hour) transcripts off
+                    // the main-thread render path.
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(artifact.segments) { segment in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Self.timeRangeLabel(segment))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                Text(segment.text)
+                                    .textSelection(.enabled)
+                                if !segment.corrections.isEmpty {
+                                    Text("\(segment.corrections.count) rule-based fix(es) · source \(segment.sourceSegmentIDs.count) segment(s)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
+                            .padding(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                segment.id == highlightedSegmentID
+                                    ? Color.accentColor.opacity(0.18)
+                                    : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                            .id(segment.id)
                         }
                     }
                 }
@@ -500,7 +537,24 @@ struct FluidVoiceMeoView: View {
         }
     }
 
-    private func minutesSection(_ document: FluidVoiceMeoDocument) -> some View {
+    private static func timeRangeLabel(_ segment: FluidVoiceMeoTranscriptSegment) -> String {
+        func format(_ milliseconds: Int64) -> String {
+            let totalSeconds = max(0, milliseconds) / 1_000
+            let hours = totalSeconds / 3_600
+            let minutes = (totalSeconds % 3_600) / 60
+            let seconds = totalSeconds % 60
+            if hours > 0 {
+                return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            }
+            return String(format: "%d:%02d", minutes, seconds)
+        }
+        return "\(format(segment.startMilliseconds)) – \(format(segment.endMilliseconds))"
+    }
+
+    private func minutesSection(
+        _ document: FluidVoiceMeoDocument,
+        jumpToSource: @escaping (UUID) -> Void
+    ) -> some View {
         let meetingMinutes = document.minutes.filter { $0.meetingID == document.meeting.id }
         guard !meetingMinutes.isEmpty else { return AnyView(EmptyView()) }
         return AnyView(
@@ -517,8 +571,21 @@ struct FluidVoiceMeoView: View {
                             Text("Decisions")
                                 .font(.headline)
                             ForEach(minutes.decisions) { decision in
-                                Label(decision.summary, systemImage: "checkmark.circle")
-                                    .textSelection(.enabled)
+                                HStack {
+                                    Label(decision.summary, systemImage: "checkmark.circle")
+                                        .textSelection(.enabled)
+                                    Spacer()
+                                    if let firstSource = decision.sourceSegmentIDs.first {
+                                        Button {
+                                            jumpToSource(firstSource)
+                                        } label: {
+                                            Label("Source", systemImage: "arrow.up.right.square")
+                                                .labelStyle(.iconOnly)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("Jump to source segment")
+                                    }
+                                }
                             }
                         }
                         if !minutes.actionItems.isEmpty {
@@ -526,8 +593,21 @@ struct FluidVoiceMeoView: View {
                                 .font(.headline)
                             ForEach(minutes.actionItems) { action in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Label(action.summary, systemImage: "arrow.right.circle")
-                                        .textSelection(.enabled)
+                                    HStack {
+                                        Label(action.summary, systemImage: "arrow.right.circle")
+                                            .textSelection(.enabled)
+                                        Spacer()
+                                        if let firstSource = action.sourceSegmentIDs.first {
+                                            Button {
+                                                jumpToSource(firstSource)
+                                            } label: {
+                                                Label("Source", systemImage: "arrow.up.right.square")
+                                                    .labelStyle(.iconOnly)
+                                            }
+                                            .buttonStyle(.borderless)
+                                            .help("Jump to source segment")
+                                        }
+                                    }
                                     HStack(spacing: 12) {
                                         if let owner = action.owner {
                                             Text("Owner: \(owner)")
