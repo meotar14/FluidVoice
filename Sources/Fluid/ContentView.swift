@@ -1175,7 +1175,7 @@ struct ContentView: View {
             Section {
                 self.sidebarNavigationLink(.commandMode, title: "Command Mode", systemImage: "terminal.fill")
                 self.sidebarNavigationLink(.meetingTools, title: "File Transcription", systemImage: "doc.text.fill")
-                self.sidebarNavigationLink(.fluidVoiceMeo, title: "FluidVoice Meo", systemImage: "person.2.wave.2.fill")
+                self.sidebarNavigationLink(.fluidVoiceMeo, title: "Meetings", systemImage: "person.2.wave.2.fill")
             } header: {
                 self.sidebarSectionHeader("Use")
             }

@@ -269,7 +269,7 @@ struct FluidVoiceMeoView: View {
             }
         }
         .alert(
-            "FluidVoice Meo",
+            "Meetings",
             isPresented: Binding(
                 get: { self.model.errorMessage != nil },
                 set: {
@@ -292,7 +292,7 @@ struct FluidVoiceMeoView: View {
                 .foregroundStyle(Color.fluidGreen.gradient)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("FluidVoice Meo")
+                Text("Meetings")
                     .font(.title2.weight(.semibold))
                 Text("Local meeting archive")
                     .font(.subheadline)
