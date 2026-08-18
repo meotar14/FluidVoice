@@ -45,8 +45,8 @@ The upstream app uses `com.FluidApp.app`. Keeping it would make FluidVoice Meo a
 | `UserDefaults` / preferences | `UserDefaults.standard` domain = bundle id → now isolated |
 | Caches / Whisper models (`~/Library/Caches/<bundle-id>/WhisperModels`) | caches dir is bundle-id scoped → now isolated |
 | LaunchServices / app registration | bundle id → now isolated |
-| Keychain | service `com.fluidvoice.provider-api-keys`, account `fluidApiKeys` — **still shared namespace** (upstream `KeychainService` hardcodes it). FluidVoice Meo never *writes* provider API keys (its intelligence is loopback-only); it only inherits upstream's read/write UI. Deferred: make the service name bundle-derived. Documented in §9. |
-| Analytics | upstream PostHog keys (`POSTHOG_API_KEY`/`POSTHOG_HOST` in Info.plist) and `SettingsStore.shareAnonymousAnalytics` (default **ON** upstream) are inherited as upstream code. Meo code paths make zero analytics/telemetry/OSLog calls (verified 2026-08-18). Before any Meo release, decide the analytics posture explicitly (§9 gate). |
+| Keychain | now **isolated** (2026-08-18): `KeychainNamespace` derives the service name from the product identity — Meo uses `com.fluidvoicemeo.provider-api-keys`, upstream identity keeps `com.fluidvoice.provider-api-keys` (unchanged). One-time conservative migration copies upstream-namespace provider keys into the Meo namespace (never overwrites the destination, never deletes the source, guarded by `ProviderAPIKeyMeoNamespaceMigrationDone`). |
+| Analytics | **OFF by product policy** (2026-08-18): `FluidVoiceMeoProductPolicy` gates `AnalyticsService.bootstrap()`, `setEnabled(_:)` and `submit(...)` — the Meo product identity never initializes analytics, never creates the analytics database/identity, and never starts the flush loop, regardless of the mutable `shareAnonymousAnalytics` preference (which is upstream's default-ON toggle and is inert in Meo). Runtime-verified: launching FluidVoice Meo creates no analytics database and makes no outbound analytics connections, even during onboarding (which calls the gated analytics APIs). |
 
 ### Migration / compatibility
 
@@ -172,7 +172,8 @@ Future automation path (documented only; not implemented): a CI workflow could r
 - Meo storage root: `~/Library/Application Support/FluidVoiceMeo/` and repository default (`applicationRepository()`).
 - Document schema v1.0 backward compatibility + `repository.save` validation (raw immutable, cleaned→raw refs, minutes→segment refs).
 - Privacy invariants: loopback-only Ollama endpoint; no non-loopback network URLs, no analytics/telemetry/OSLog, no secret-like literals in Meo scope; no LLM request-body/transcript debug logs persisted; restrictive permissions (dirs 0700, files 0600).
-- Deferred (documented, not yet changed): Keychain service name `com.fluidvoice.provider-api-keys` is upstream-hardcoded and shared; upstream analytics (PostHog, `shareAnonymousAnalytics` default ON) is inherited as upstream code — a release gate must explicitly decide the analytics posture (recommend: disabled by default in Meo release builds).
+- Keychain isolation: Meo uses `com.fluidvoicemeo.provider-api-keys`; upstream credentials are never deleted or overwritten (conservative one-time copy; user may also enter credentials separately in Meo).
+- **Release invariant: FluidVoice Meo ships with analytics/telemetry disabled by default** — enforced by `FluidVoiceMeoProductPolicy` before any analytics initialization/transmission, not by a UI toggle.
 
 ## 10. GitHub reality (verified 2026-08-18, read-only)
 
