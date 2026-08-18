@@ -1,6 +1,63 @@
 import Foundation
 import Security
 
+/// Central Keychain namespace for the running product.
+///
+/// FluidVoice Meo must not share application-owned provider credentials with
+/// an independently installed upstream FluidVoice.app. The service name is
+/// derived from the product identity instead of being a fixed upstream
+/// constant, so the two products can coexist without sharing their
+/// application-owned Keychain namespace.
+enum KeychainNamespace {
+    /// Upstream FluidVoice service name — kept as the migration source and
+    /// for the upstream product identity, so upstream behavior is unchanged.
+    static let upstreamService = "com.fluidvoice.provider-api-keys"
+
+    /// Meo service name — never shared with upstream FluidVoice.
+    static let meoService = "com.fluidvoicemeo.provider-api-keys"
+
+    static let account = "fluidApiKeys"
+
+    /// Service name for a given bundle identity. Unknown or missing identities
+    /// fail closed to the Meo namespace (never the upstream namespace).
+    static func service(bundleIdentifier: String?) -> String {
+        guard let bundleIdentifier, bundleIdentifier == "com.FluidApp.app" else {
+            return self.meoService
+        }
+        return self.upstreamService
+    }
+
+    /// Service name for the running process.
+    static var service: String {
+        self.service(bundleIdentifier: Bundle.main.bundleIdentifier)
+    }
+}
+
+/// Deterministic, conservative migration of provider credentials from the
+/// upstream FluidVoice Keychain namespace into the Meo namespace.
+///
+/// Rules (all enforced by construction and unit-tested):
+/// - a provider key is copied only when the Meo namespace has NO entry for
+///   that provider (the destination is never overwritten);
+/// - the upstream source is never deleted;
+/// - an empty upstream yields no changes.
+enum KeychainMigration {
+    /// Merges upstream provider keys into the current namespace keys.
+    /// Returns the merged dictionary plus the provider IDs that were added.
+    static func mergeUpstreamKeys(
+        _ upstreamKeys: [String: String],
+        into currentKeys: [String: String]
+    ) -> (merged: [String: String], addedProviderIDs: [String]) {
+        var merged = currentKeys
+        var added: [String] = []
+        for (providerID, key) in upstreamKeys.sorted(by: { $0.key < $1.key }) where merged[providerID] == nil {
+            merged[providerID] = key
+            added.append(providerID)
+        }
+        return (merged, added)
+    }
+}
+
 enum KeychainServiceError: Error, LocalizedError {
     case invalidData
     case unhandled(OSStatus)
@@ -19,14 +76,26 @@ enum KeychainServiceError: Error, LocalizedError {
 }
 
 /// Lightweight helper for storing provider API keys in the system Keychain.
-/// Keys are stored as generic passwords scoped to the FluidVoice service.
+/// Keys are stored as generic passwords scoped to the running product's
+/// Keychain service (see `KeychainNamespace`).
 final class KeychainService {
-    static let shared = KeychainService()
+    static let shared = KeychainService(service: KeychainNamespace.service)
 
-    private let service = "com.fluidvoice.provider-api-keys"
-    private let account = "fluidApiKeys"
+    private let service: String
+    private let account: String
 
-    private init() {}
+    /// Namespace-bound instance. Used by the conservative Meo credential
+    /// migration to READ the upstream namespace without ever modifying it.
+    init(service: String, account: String = KeychainNamespace.account) {
+        self.service = service
+        self.account = account
+    }
+
+    /// Upstream FluidVoice keychain service name, kept as the migration
+    /// source so existing upstream credentials are never silently lost.
+    var upstreamService: String {
+        KeychainNamespace.upstreamService
+    }
 
     // MARK: - Public API
 

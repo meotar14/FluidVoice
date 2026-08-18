@@ -620,8 +620,8 @@ final class AIEnhancementSettingsViewModel: ObservableObject {
     }
 
     private func probeKeychainAccess() -> KeychainAccessCheckResult {
-        let service = "com.fluidvoice.provider-api-keys"
-        let account = "fluidApiKeys"
+        let service = KeychainNamespace.service
+        let account = KeychainNamespace.account
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

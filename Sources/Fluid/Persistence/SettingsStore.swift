@@ -35,7 +35,14 @@ final class SettingsStore: ObservableObject {
     private init() {
         self.migrateTranscriptionStartSoundIfNeeded()
         self.ensureDebugLoggingDefaults()
-        self.migrateProviderAPIKeysIfNeeded()
+        // Keychain access can block when the login keychain requires user
+        // interaction (e.g. an unattended machine or test host). Defer the
+        // migration off the synchronous init path so application launch never
+        // stalls on the keychain; UserDefaults and the Security APIs are
+        // thread-safe, and the migration is one-time + idempotent.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.migrateProviderAPIKeysIfNeeded()
+        }
         self.scrubSavedProviderAPIKeys()
         self.migrateDictationPromptProfilesIfNeeded()
         self.migrateLegacyDictationAIPreferenceIfNeeded()
@@ -3476,6 +3483,36 @@ final class SettingsStore: ObservableObject {
                 self.logProviderAPIKeyPersistenceFailure(error)
             }
         }
+
+        // FluidVoice Meo: one-time conservative migration of provider
+        // credentials from the upstream FluidVoice Keychain namespace.
+        //
+        // Rules: a key is copied only when the Meo namespace has no entry for
+        // that provider; the upstream source is never deleted; the migration
+        // runs at most once (guarded by a UserDefaults flag) and failure to
+        // reach the keychain simply defers the attempt to the next launch.
+        guard KeychainNamespace.service != KeychainNamespace.upstreamService,
+              !self.defaults.bool(forKey: Keys.providerAPIKeyMeoNamespaceMigrationDone)
+        else { return }
+
+        do {
+            let upstreamKeys = try KeychainService(service: KeychainNamespace.upstreamService).fetchAllKeys()
+            let mergeResult = KeychainMigration.mergeUpstreamKeys(
+                self.sanitizeAPIKeys(upstreamKeys),
+                into: try self.keychain.fetchAllKeys()
+            )
+            if !mergeResult.addedProviderIDs.isEmpty {
+                _ = try self.saveProviderAPIKeys(mergeResult.merged)
+            }
+            self.defaults.set(true, forKey: Keys.providerAPIKeyMeoNamespaceMigrationDone)
+        } catch {
+            // Non-fatal: the user can enter credentials separately in Meo.
+            // The flag stays unset so the migration is retried next launch.
+            DebugLogger.shared.warning(
+                "Meo provider-API-key migration deferred: \(error.localizedDescription)",
+                source: "SettingsStore"
+            )
+        }
     }
 
     private func migrateDictationPromptProfilesIfNeeded() {
@@ -5233,6 +5270,7 @@ private extension SettingsStore {
         static let privateAIContextDefaultMigratedTo4K = "PrivateAIProviderContextDefaultMigratedTo4K"
         static let providerAPIKeys = "ProviderAPIKeys"
         static let providerAPIKeyIdentifiers = "ProviderAPIKeyIdentifiers"
+        static let providerAPIKeyMeoNamespaceMigrationDone = "ProviderAPIKeyMeoNamespaceMigrationDone"
         static let savedProviders = "SavedProviders"
         static let verifiedProviderFingerprints = "VerifiedProviderFingerprints"
         static let shareAnonymousAnalytics = "ShareAnonymousAnalytics"
