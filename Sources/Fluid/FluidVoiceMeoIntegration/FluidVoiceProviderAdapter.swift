@@ -86,18 +86,39 @@ struct FluidVoiceProviderAdapter: MeetingTranscriptionEngine {
             let samples = try AudioBufferConverter.monoSamples(from: buffer, targetSampleRate: targetSampleRate)
 
             if samples.count >= Int(targetSampleRate) {
+                let chunkEndMilliseconds = Int64(
+                    (Double(currentFrame + AVAudioFramePosition(framesToRead)) / fileSampleRate * 1000).rounded()
+                )
                 let result = try await self.provider.transcribe(samples)
                 if detectedLanguage == nil {
                     detectedLanguage = result.language
                 }
-                for backendSegment in result.segments {
-                    segments.append(
-                        MeetingTranscriptSegment(
-                            startMilliseconds: chunkStartMilliseconds + backendSegment.startMilliseconds,
-                            endMilliseconds: chunkStartMilliseconds + backendSegment.endMilliseconds,
-                            text: backendSegment.text
+                if result.segments.isEmpty {
+                    // Text-only providers (FluidAudio/Parakeet, Apple Speech, …)
+                    // return transcribed text without segment timestamps. Do not
+                    // drop the text: synthesize one deterministic segment that
+                    // spans the chunk it was transcribed from. Never fabricate
+                    // for empty text.
+                    let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        segments.append(
+                            MeetingTranscriptSegment(
+                                startMilliseconds: chunkStartMilliseconds,
+                                endMilliseconds: chunkEndMilliseconds,
+                                text: text
+                            )
                         )
-                    )
+                    }
+                } else {
+                    for backendSegment in result.segments {
+                        segments.append(
+                            MeetingTranscriptSegment(
+                                startMilliseconds: chunkStartMilliseconds + backendSegment.startMilliseconds,
+                                endMilliseconds: chunkStartMilliseconds + backendSegment.endMilliseconds,
+                                text: backendSegment.text
+                            )
+                        )
+                    }
                 }
             }
 

@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import SwiftUI
 import UniformTypeIdentifiers
@@ -96,10 +97,13 @@ final class FluidVoiceMeoViewModel: ObservableObject {
     /// the meeting engine, convert the result into an immutable raw artifact,
     /// append it to the document, and persist via the repository. On failure
     /// nothing is persisted and a previous valid artifact is never touched.
+    /// An empty raw artifact (0 segments, e.g. from a previous failed run) is
+    /// replaced on retry; a genuinely empty transcript is an error, never a
+    /// silently persisted artifact.
     func transcribeSelectedMeeting() async {
         guard !self.isTranscribing, !self.isImporting else { return }
         guard let document = self.selectedDocument else { return }
-        guard !document.transcripts.contains(where: { $0.kind == .raw }) else {
+        guard !document.transcripts.contains(where: { $0.kind == .raw && !$0.segments.isEmpty }) else {
             self.errorMessage = "This meeting already has a raw transcript."
             return
         }
@@ -113,18 +117,29 @@ final class FluidVoiceMeoViewModel: ObservableObject {
             let request = MeetingTranscriptionRequest(
                 sourceURL: mediaURL,
                 model: self.model,
-                language: self.language
+                language: self.language,
+                // 60 s chunks keep per-chunk segments useful for text-only
+                // providers (Parakeet/Apple Speech) that report no internal
+                // segment timestamps. Whisper still returns its own fine
+                // segments inside each chunk.
+                chunkDurationSeconds: 60
             )
             let transcript = try await self.engine.transcribe(request)
+            guard !transcript.segments.isEmpty else {
+                throw FluidVoiceMeoTranscriptionError.emptyTranscript
+            }
             let artifact = try MeetingTranscriptArtifactFactory.makeRawArtifact(
                 meetingID: document.meeting.id,
                 sourceSHA256: document.meeting.source.sha256,
                 transcript: transcript
             )
+            let withoutFailedArtifact = document.transcripts.filter {
+                !($0.kind == .raw && $0.segments.isEmpty)
+            }
             let updatedDocument = try FluidVoiceMeoDocument(
                 schemaVersion: document.schemaVersion,
                 meeting: document.meeting,
-                transcripts: document.transcripts + [artifact]
+                transcripts: withoutFailedArtifact + [artifact]
             )
             try await self.repository.save(updatedDocument)
             self.documents = try await self.repository.listDocuments()
@@ -247,6 +262,54 @@ final class FluidVoiceMeoViewModel: ObservableObject {
             self.errorMessage = error.localizedDescription
         }
     }
+
+    /// Rename the selected meeting title. Persists across restarts and is
+    /// backward compatible with existing documents (only the title changes).
+    func renameMeeting(to title: String) async {
+        guard let document = self.selectedDocument else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let updatedDocument = try FluidVoiceMeoDocument(
+                schemaVersion: document.schemaVersion,
+                meeting: document.meeting.withTitle(trimmed),
+                transcripts: document.transcripts,
+                minutes: document.minutes,
+                speakerNames: document.speakerNames
+            )
+            try await self.repository.save(updatedDocument)
+            self.documents = try await self.repository.listDocuments()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Delete the selected meeting: the Meo record AND its managed stored
+    /// media, strictly inside the managed store. The user's original import
+    /// source is never touched. Caller must confirm before invoking.
+    func deleteSelectedMeeting() async {
+        guard let meetingID = self.selectedMeetingID else { return }
+        do {
+            try await self.repository.deleteMeeting(id: meetingID)
+            self.selectedMeetingID = nil
+            self.documents = try await self.repository.listDocuments()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Reveal the managed stored media file in Finder. Only the stored copy is
+    /// revealed — never the original import source.
+    func revealStoredMediaInFinder() async {
+        guard let document = self.selectedDocument else { return }
+        do {
+            let mediaURL = try await self.repository.storedMediaURL(for: document)
+            NSWorkspace.shared.activateFileViewerSelecting([mediaURL])
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
     /// Step 6: derive local meeting minutes (summary, decisions, action
     /// items) from the clean transcript (falling back to raw) via the local
     /// Ollama provider. Meeting content never leaves this machine.
@@ -312,6 +375,9 @@ struct FluidVoiceMeoView: View {
     @State private var isFileImporterPresented = false
     @State private var highlightedSegmentID: UUID?
     @State private var speakerRenameDrafts: [String: String] = [:]
+    @State private var isRenamePresented = false
+    @State private var renameDraft = ""
+    @State private var isDeleteConfirmationPresented = false
     @Environment(\.theme) private var theme
 
     init() {
@@ -440,10 +506,35 @@ struct FluidVoiceMeoView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(document.meeting.title)
-                                .font(.largeTitle.weight(.semibold))
-                            Text(document.meeting.createdAt, format: .dateTime.weekday().day().month().year().hour().minute())
-                                .foregroundStyle(.secondary)
+                            let status = self.statusPresentation(document)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(document.meeting.title)
+                                    .font(.largeTitle.weight(.semibold))
+                                Label(status.title, systemImage: status.systemImage)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(status.tint)
+                            }
+                            HStack(spacing: 16) {
+                                Text(document.meeting.createdAt, format: .dateTime.weekday().day().month().year().hour().minute())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Rename…") {
+                                    self.renameDraft = document.meeting.title
+                                    self.isRenamePresented = true
+                                }
+                                if !document.transcripts.isEmpty {
+                                    Button("Reveal in Finder") {
+                                        Task { await self.model.revealStoredMediaInFinder() }
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    self.isDeleteConfirmationPresented = true
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .help("Delete this meeting and its stored media (the original file is never touched).")
+                            }
+                            .font(.callout)
                         }
 
                         self.metadataCard(document)
@@ -451,11 +542,19 @@ struct FluidVoiceMeoView: View {
                             self.speakersSection(document)
                         }
 
-                        if document.transcripts.isEmpty {
+                        let hasEmptyRawArtifact = document.transcripts.contains(where: { $0.kind == .raw && $0.segments.isEmpty })
+                        if !document.transcripts.contains(where: { $0.kind == .raw && !$0.segments.isEmpty }) {
                             ContentUnavailableView {
-                                Label("Ready for transcription", systemImage: "waveform")
+                                Label(
+                                    hasEmptyRawArtifact ? "Transcription failed" : "Ready for transcription",
+                                    systemImage: "waveform"
+                                )
                             } description: {
-                                Text("The original file is stored locally. Transcribe it to create the auditable raw transcript.")
+                                if hasEmptyRawArtifact {
+                                    Text("The previous transcription attempt produced no segments. The stored media is intact — retry to transcribe it again.")
+                                } else {
+                                    Text("The original file is stored locally. Transcribe it to create the auditable raw transcript.")
+                                }
                             } actions: {
                                 if self.model.isTranscribing {
                                     HStack(spacing: 10) {
@@ -467,7 +566,10 @@ struct FluidVoiceMeoView: View {
                                     Button {
                                         Task { await self.model.transcribeSelectedMeeting() }
                                     } label: {
-                                        Label("Transcribe", systemImage: "waveform.badge.magnifyingglass")
+                                        Label(
+                                            hasEmptyRawArtifact ? "Retry transcription" : "Transcribe",
+                                            systemImage: "waveform.badge.magnifyingglass"
+                                        )
                                     }
                                     .buttonStyle(.borderedProminent)
                                 }
@@ -496,9 +598,52 @@ struct FluidVoiceMeoView: View {
                     .frame(maxWidth: 900, alignment: .leading)
                 }
             }
+            .alert("Rename meeting", isPresented: self.$isRenamePresented) {
+                TextField("Title", text: self.$renameDraft)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") {
+                    let draft = self.renameDraft
+                    Task { await self.model.renameMeeting(to: draft) }
+                }
+            }
+            .confirmationDialog(
+                "Delete this meeting?",
+                isPresented: self.$isDeleteConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Delete meeting and stored media", role: .destructive) {
+                    Task { await self.model.deleteSelectedMeeting() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the meeting record and its managed copy of the audio from the FluidVoice Meo store. Your original source file is never touched.")
+            }
         } else {
             ContentUnavailableView("Select a meeting", systemImage: "rectangle.and.hand.point.up.left")
         }
+    }
+
+    /// Compact status presentation for the meeting detail header. Derives the
+    /// state from the document + in-flight flags; failures beyond the
+    /// persisted empty-artifact case surface via the error alert with the
+    /// action still available (retry).
+    private func statusPresentation(
+        _ document: FluidVoiceMeoDocument
+    ) -> (title: String, systemImage: String, tint: Color) {
+        if self.model.isDiarizing {
+            return ("Diarizing…", "person.2.wave.2", .orange)
+        }
+        if self.model.isTranscribing {
+            return ("Transcribing…", "waveform.badge.magnifyingglass", .orange)
+        }
+        if let raw = document.transcripts.first(where: { $0.kind == .raw }) {
+            if raw.segments.isEmpty {
+                return ("Transcription failed", "exclamationmark.triangle", .red)
+            }
+            let count = raw.segments.count
+            return ("Transcribed · \(count) segment\(count == 1 ? "" : "s")", "checkmark.circle", Color.fluidGreen)
+        }
+        return ("Ready to transcribe", "waveform", Color.secondary)
     }
 
     private func metadataCard(_ document: FluidVoiceMeoDocument) -> some View {

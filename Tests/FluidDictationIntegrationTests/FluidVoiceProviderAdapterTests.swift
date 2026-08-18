@@ -33,6 +33,24 @@ private final class StubTranscriptionProvider: TranscriptionProvider {
 
 @MainActor
 struct FluidVoiceProviderAdapterTests {
+@MainActor
+private final class StubTextOnlyProvider: TranscriptionProvider {
+    let name = "TextOnly"
+    var isAvailable: Bool { true }
+    var isReady: Bool { true }
+    let text: String
+    private(set) var transcribeCallCount = 0
+
+    init(text: String) { self.text = text }
+
+    func prepare(progressHandler: ((ModelPreparationProgress) -> Void)?) async throws {}
+
+    func transcribe(_ samples: [Float]) async throws -> ASRTranscriptionResult {
+        self.transcribeCallCount += 1
+        return ASRTranscriptionResult(text: self.text, confidence: 0.9, segments: [], language: "sk")
+    }
+}
+
     @Test func rebasesChunkRelativeTimestampsAcrossChunks() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "FluidVoiceProviderAdapterTests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -126,4 +144,63 @@ struct FluidVoiceProviderAdapterTests {
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         try file.write(from: buffer)
     }
+
+    // MARK: - Text-only provider regression (real-world hardening)
+
+    @Test func textOnlyProviderProducesOneSynthesizedSegmentPerChunk() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FluidVoiceProviderAdapterTests-textonly-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "meeting.wav")
+        try Self.writeSineWave(seconds: 4, to: sourceURL)
+
+        let stub = StubTextOnlyProvider(text: "Hello from a text-only engine.")
+        let adapter = FluidVoiceProviderAdapter(provider: stub, engineVersion: "1.0")
+        let request = MeetingTranscriptionRequest(
+            sourceURL: sourceURL,
+            model: "parakeet-tdt",
+            language: "sk",
+            chunkDurationSeconds: 2
+        )
+
+        let transcript = try await adapter.transcribe(request)
+
+        #expect(stub.transcribeCallCount == 2)
+        #expect(transcript.segments.count == 2)
+        // One deterministic segment per chunk, spanning the chunk exactly.
+        #expect(transcript.segments[0].startMilliseconds == 0)
+        #expect(transcript.segments[0].endMilliseconds == 2_000)
+        #expect(transcript.segments[0].text == "Hello from a text-only engine.")
+        #expect(transcript.segments[1].startMilliseconds == 2_000)
+        #expect(transcript.segments[1].endMilliseconds == 4_000)
+        #expect(transcript.segments[1].text == "Hello from a text-only engine.")
+        #expect(transcript.backend.engine == "TextOnly")
+        #expect(transcript.backend.model == "parakeet-tdt")
+    }
+
+    @Test func textOnlyProviderWithEmptyTextNeverFabricatesSegments() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FluidVoiceProviderAdapterTests-empty-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "meeting.wav")
+        try Self.writeSineWave(seconds: 4, to: sourceURL)
+
+        let stub = StubTextOnlyProvider(text: "   ")
+        let adapter = FluidVoiceProviderAdapter(provider: stub)
+        let request = MeetingTranscriptionRequest(
+            sourceURL: sourceURL,
+            model: "parakeet-tdt",
+            language: "sk",
+            chunkDurationSeconds: 2
+        )
+
+        let transcript = try await adapter.transcribe(request)
+
+        #expect(transcript.segments.isEmpty)
+    }
+
 }

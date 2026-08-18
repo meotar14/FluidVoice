@@ -24,6 +24,11 @@ public struct FluidVoiceMeoMeeting: Codable, Hashable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.source = source
     }
+
+    /// Returns a copy with the given title (id/createdAt/source preserved).
+    public func withTitle(_ title: String) -> FluidVoiceMeoMeeting {
+        FluidVoiceMeoMeeting(id: self.id, title: title, createdAt: self.createdAt, source: self.source)
+    }
 }
 
 public struct FluidVoiceMeoMediaSource: Codable, Hashable, Sendable {

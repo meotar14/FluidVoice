@@ -1,5 +1,18 @@
 import Foundation
 
+/// Transcription errors surfaced by the Meo pipeline.
+public enum FluidVoiceMeoTranscriptionError: Error, Equatable, Sendable, LocalizedError {
+    /// The backend produced no speech/segments for the whole recording.
+    case emptyTranscript
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyTranscript:
+            return "No speech was detected in this recording; nothing was transcribed."
+        }
+    }
+}
+
 /// Immutable transcription job configuration. Model and language are fixed at
 /// the start of a run so every chunk of the same meeting is decoded with the
 /// same backend and language pin — never switched mid-job.

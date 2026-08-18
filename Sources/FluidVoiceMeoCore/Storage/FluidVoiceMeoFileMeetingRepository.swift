@@ -8,6 +8,7 @@ public enum FluidVoiceMeoStorageError: Error, Equatable, Sendable {
     case immutableSourceMismatch(UUID)
     case mediaNotFound(UUID)
     case mediaIsNotRegularFile(UUID)
+    case cannotDeleteOutsideStore(UUID)
 }
 
 public actor FluidVoiceMeoFileMeetingRepository {
@@ -134,6 +135,42 @@ public actor FluidVoiceMeoFileMeetingRepository {
             throw FluidVoiceMeoStorageError.mediaIsNotRegularFile(document.meeting.id)
         }
         return mediaURL
+    }
+
+    /// Deletes a meeting: its document.json, its managed stored media and the
+    /// meeting directory itself. Operates strictly inside the managed store —
+    /// the user's original import source (outside the store) is never touched,
+    /// and symlinks inside the store are removed as links, never followed.
+    /// Deleting a meeting that does not exist is a safe no-op.
+    public func deleteMeeting(id: UUID) throws {
+        let meetingDirectoryURL = self.meetingDirectoryURL(for: id)
+        let meetingsRoot = self.meetingsURL.standardizedFileURL.path
+
+        // Defense in depth: the resolved directory must live directly inside
+        // the managed meetings root and its name must be the meeting UUID.
+        let standardized = meetingDirectoryURL.standardizedFileURL.path
+        guard standardized.hasPrefix(meetingsRoot + "/") else {
+            throw FluidVoiceMeoStorageError.cannotDeleteOutsideStore(id)
+        }
+        guard UUID(uuidString: meetingDirectoryURL.lastPathComponent) != nil else {
+            throw FluidVoiceMeoStorageError.cannotDeleteOutsideStore(id)
+        }
+
+        guard self.fileManager.fileExists(atPath: meetingDirectoryURL.path) else {
+            return // safe no-op for a nonexistent meeting
+        }
+
+        let documentURL = meetingDirectoryURL.appending(path: Self.documentFileName)
+        let mediaDirectoryURL = meetingDirectoryURL.appending(path: Self.mediaDirectoryName, directoryHint: .isDirectory)
+
+        try self.removeIfExists(documentURL)
+        try self.removeIfExists(mediaDirectoryURL)
+        try self.removeIfExists(meetingDirectoryURL)
+    }
+
+    private func removeIfExists(_ url: URL) throws {
+        guard self.fileManager.fileExists(atPath: url.path) else { return }
+        try self.fileManager.removeItem(at: url)
     }
 
     private var meetingsURL: URL {

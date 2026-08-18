@@ -30,7 +30,6 @@ private final class StubMeetingTranscriptionEngine: MeetingTranscriptionEngine {
     }
 }
 
-
 /// Deterministic fake diarization provider for pipeline tests. Records every
 /// call so tests can prove the stored media URL reaches the provider, and can
 /// block on its first call to exercise the duplicate-concurrency guard.
@@ -454,6 +453,129 @@ struct FluidVoiceMeoViewModelTests {
         let importedID = try #require(model.selectedMeetingID)
         let reloaded = try await repository.loadDocument(id: importedID)
         #expect(reloaded.speakerNames["Speaker 1"] == "Laco")
+    }
+
+    // MARK: - Real-world hardening: transcription failure + management
+
+    @Test func emptyTranscriptIsReportedAndNothingPersisted() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let engine = StubMeetingTranscriptionEngine(
+            result: MeetingTranscript(
+                language: "sk",
+                segments: [],
+                backend: MeetingTranscriptBackendMetadata(engine: "Stub", engineVersion: nil, model: "m")
+            )
+        )
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let model = FluidVoiceMeoViewModel(repository: repository, engine: engine, model: "m")
+        await model.importMedia(at: fixture.sourceURL)
+        await model.transcribeSelectedMeeting()
+
+        #expect(model.errorMessage?.contains("No speech was detected") == true)
+        let document = try #require(model.selectedDocument)
+        #expect(document.transcripts.isEmpty)
+        let importedID = try #require(model.selectedMeetingID)
+        let reloaded = try await repository.loadDocument(id: importedID)
+        #expect(reloaded.transcripts.isEmpty)
+    }
+
+    @Test func retryReplacesEmptyRawArtifactFromFailedRun() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let imported = try await repository.importMedia(at: fixture.sourceURL, title: "Porada")
+        // Simulate the legacy silent failure: a persisted 0-segment artifact
+        // (e.g. produced by a text-only engine before segment synthesis).
+        let emptyArtifact = FluidVoiceMeoTranscriptArtifact(
+            meetingID: imported.meeting.id,
+            kind: .raw,
+            provenance: FluidVoiceMeoTranscriptionProvenance(
+                engine: "parakeet-tdt",
+                engineVersion: nil,
+                model: "parakeet-tdt",
+                language: "",
+                sourceSHA256: imported.meeting.source.sha256
+            ),
+            segments: []
+        )
+        try await repository.save(
+            FluidVoiceMeoDocument(meeting: imported.meeting, transcripts: [emptyArtifact])
+        )
+
+        let engine = StubMeetingTranscriptionEngine(result: Self.sampleTranscript())
+        let model = FluidVoiceMeoViewModel(repository: repository, engine: engine, model: "m")
+        await model.load()
+        model.selectedMeetingID = imported.meeting.id
+        await model.transcribeSelectedMeeting()
+
+        let document = try #require(model.selectedDocument)
+        let rawArtifacts = document.transcripts.filter { $0.kind == .raw }
+        #expect(rawArtifacts.count == 1)
+        #expect(rawArtifacts[0].segments.count == Self.sampleTranscript().segments.count)
+        #expect(rawArtifacts[0].segments[0].text == "Ahoj.")
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func renameMeetingPersistsAcrossReload() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let imported = try await repository.importMedia(at: fixture.sourceURL, title: "Pôvodný názov")
+        let model = FluidVoiceMeoViewModel(repository: repository, engine: StubMeetingTranscriptionEngine(result: Self.sampleTranscript()), model: "m")
+        await model.load()
+        model.selectedMeetingID = imported.meeting.id
+
+        await model.renameMeeting(to: "Porada o systéme")
+
+        #expect(model.selectedDocument?.meeting.title == "Porada o systéme")
+        let reloaded = try await repository.loadDocument(id: imported.meeting.id)
+        #expect(reloaded.meeting.title == "Porada o systéme")
+        #expect(reloaded.meeting.id == imported.meeting.id)
+        #expect(reloaded.meeting.source.sha256 == imported.meeting.source.sha256)
+    }
+
+    @Test func deleteSelectedMeetingRemovesRecordAndClearsSelection() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        try await repository.prepare()
+        let otherSource = fixture.storeURL.appending(path: "other-source.m4a")
+        try Data("other".utf8).write(to: otherSource)
+        let first = try await repository.importMedia(at: fixture.sourceURL, title: "Prvá")
+        let other = try await repository.importMedia(at: otherSource, title: "Iná")
+        let model = FluidVoiceMeoViewModel(repository: repository, engine: StubMeetingTranscriptionEngine(result: Self.sampleTranscript()), model: "m")
+        await model.load()
+        model.selectedMeetingID = first.meeting.id
+
+        await model.deleteSelectedMeeting()
+
+        #expect(model.selectedMeetingID == nil)
+        #expect(model.documents.map { $0.meeting.id } == [other.meeting.id])
+        let meetingDir = await repository.meetingDirectoryURL(for: first.meeting.id)
+        #expect(FileManager.default.fileExists(atPath: meetingDir.path) == false)
+        // The original import source is untouched.
+        #expect(FileManager.default.fileExists(atPath: fixture.sourceURL.path) == true)
+    }
+
+    @Test func deleteWithoutSelectionIsSafe() async throws {
+        let fixture = try Self.makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
+
+        let repository = FluidVoiceMeoFileMeetingRepository(rootURL: fixture.storeURL)
+        let imported = try await repository.importMedia(at: fixture.sourceURL, title: "Porada")
+        let model = FluidVoiceMeoViewModel(repository: repository, engine: StubMeetingTranscriptionEngine(result: Self.sampleTranscript()), model: "m")
+        await model.load()
+        model.selectedMeetingID = nil
+
+        await model.deleteSelectedMeeting()
+
+        #expect(try await repository.listDocuments().count == 1)
+        #expect(model.errorMessage == nil)
     }
 
 }
