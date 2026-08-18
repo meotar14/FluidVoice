@@ -167,6 +167,81 @@ public struct FluidVoiceMeoTranscriptArtifact: Codable, Hashable, Sendable, Iden
     }
 }
 
+/// A decision taken during the meeting, traceable to transcript segments.
+public struct FluidVoiceMeoIntelligenceDecision: Codable, Hashable, Sendable, Identifiable {
+    public let id: UUID
+    public let summary: String
+    public let sourceSegmentIDs: [UUID]
+
+    public init(
+        id: UUID = UUID(),
+        summary: String,
+        sourceSegmentIDs: [UUID]
+    ) {
+        self.id = id
+        self.summary = summary
+        self.sourceSegmentIDs = sourceSegmentIDs
+    }
+}
+
+/// An action item with optional owner/deadline (null when not stated) and
+/// transcript segment references.
+public struct FluidVoiceMeoIntelligenceActionItem: Codable, Hashable, Sendable, Identifiable {
+    public let id: UUID
+    public let summary: String
+    public let owner: String?
+    public let deadline: String?
+    public let sourceSegmentIDs: [UUID]
+
+    public init(
+        id: UUID = UUID(),
+        summary: String,
+        owner: String? = nil,
+        deadline: String? = nil,
+        sourceSegmentIDs: [UUID]
+    ) {
+        self.id = id
+        self.summary = summary
+        self.owner = owner
+        self.deadline = deadline
+        self.sourceSegmentIDs = sourceSegmentIDs
+    }
+}
+
+/// Local meeting intelligence output: summary, decisions, action items and
+/// open questions. Every decision/action reference existing transcript
+/// segment IDs; owner and deadline are nullable by design (never invented).
+public struct FluidVoiceMeoMeetingMinutes: Codable, Hashable, Sendable, Identifiable {
+    public let id: UUID
+    public let meetingID: UUID
+    public let createdAt: Date
+    public let summary: String
+    public let decisions: [FluidVoiceMeoIntelligenceDecision]
+    public let actionItems: [FluidVoiceMeoIntelligenceActionItem]
+    public let openQuestions: [String]
+    public let model: String
+
+    public init(
+        id: UUID = UUID(),
+        meetingID: UUID,
+        createdAt: Date = Date(),
+        summary: String,
+        decisions: [FluidVoiceMeoIntelligenceDecision] = [],
+        actionItems: [FluidVoiceMeoIntelligenceActionItem] = [],
+        openQuestions: [String] = [],
+        model: String
+    ) {
+        self.id = id
+        self.meetingID = meetingID
+        self.createdAt = createdAt
+        self.summary = summary
+        self.decisions = decisions
+        self.actionItems = actionItems
+        self.openQuestions = openQuestions
+        self.model = model
+    }
+}
+
 public enum FluidVoiceMeoDocumentValidationError: Error, Equatable, Sendable {
     case unsupportedSchemaVersion(Int)
     case invalidSourceHash
@@ -184,15 +259,18 @@ public struct FluidVoiceMeoDocument: Codable, Hashable, Sendable {
     public let schemaVersion: FluidVoiceMeoSchemaVersion
     public let meeting: FluidVoiceMeoMeeting
     public let transcripts: [FluidVoiceMeoTranscriptArtifact]
+    public let minutes: [FluidVoiceMeoMeetingMinutes]
 
     public init(
         schemaVersion: FluidVoiceMeoSchemaVersion = .current,
         meeting: FluidVoiceMeoMeeting,
-        transcripts: [FluidVoiceMeoTranscriptArtifact] = []
+        transcripts: [FluidVoiceMeoTranscriptArtifact] = [],
+        minutes: [FluidVoiceMeoMeetingMinutes] = []
     ) throws {
         self.schemaVersion = schemaVersion
         self.meeting = meeting
         self.transcripts = transcripts
+        self.minutes = minutes
         try self.validate()
     }
 
@@ -211,6 +289,9 @@ public struct FluidVoiceMeoDocument: Codable, Hashable, Sendable {
             self.transcripts
                 .filter { $0.kind == .raw }
                 .flatMap { $0.segments.map(\.id) }
+        )
+        let allTranscriptSegmentIDs = Set(
+            self.transcripts.flatMap { $0.segments.map(\.id) }
         )
         for artifact in self.transcripts {
             guard artifact.meetingID == self.meeting.id else {
@@ -244,6 +325,17 @@ public struct FluidVoiceMeoDocument: Codable, Hashable, Sendable {
                 }
             }
         }
+
+        for minutes in self.minutes {
+            guard minutes.meetingID == self.meeting.id else {
+                throw FluidVoiceMeoDocumentValidationError.artifactMeetingMismatch
+            }
+            let references = minutes.decisions.flatMap(\.sourceSegmentIDs)
+                + minutes.actionItems.flatMap(\.sourceSegmentIDs)
+            guard references.allSatisfy(allTranscriptSegmentIDs.contains) else {
+                throw FluidVoiceMeoDocumentValidationError.invalidSourceSegmentReference
+            }
+        }
     }
 
     private static func isSHA256(_ value: String) -> Bool {
@@ -255,6 +347,7 @@ public struct FluidVoiceMeoDocument: Codable, Hashable, Sendable {
         self.schemaVersion = try container.decode(FluidVoiceMeoSchemaVersion.self, forKey: .schemaVersion)
         self.meeting = try container.decode(FluidVoiceMeoMeeting.self, forKey: .meeting)
         self.transcripts = try container.decode([FluidVoiceMeoTranscriptArtifact].self, forKey: .transcripts)
+        self.minutes = try container.decodeIfPresent([FluidVoiceMeoMeetingMinutes].self, forKey: .minutes) ?? []
         try self.validate()
     }
 }

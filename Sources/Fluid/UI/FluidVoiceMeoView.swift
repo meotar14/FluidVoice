@@ -9,6 +9,7 @@ final class FluidVoiceMeoViewModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published private(set) var isTranscribing = false
     @Published private(set) var isCleaning = false
+    @Published private(set) var isGeneratingMinutes = false
     @Published var errorMessage: String?
 
     let repository: FluidVoiceMeoFileMeetingRepository
@@ -151,6 +152,53 @@ final class FluidVoiceMeoViewModel: ObservableObject {
                 schemaVersion: document.schemaVersion,
                 meeting: document.meeting,
                 transcripts: document.transcripts + [cleanedArtifact]
+            )
+            try await self.repository.save(updatedDocument)
+            self.documents = try await self.repository.listDocuments()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Step 6: derive local meeting minutes (summary, decisions, action
+    /// items) from the clean transcript (falling back to raw) via the local
+    /// Ollama provider. Meeting content never leaves this machine.
+    func generateMeetingMinutes() async {
+        guard !self.isGeneratingMinutes, !self.isTranscribing, !self.isCleaning, !self.isImporting else { return }
+        guard let document = self.selectedDocument else { return }
+        guard document.minutes.allSatisfy({ $0.meetingID != document.meeting.id }) else {
+            self.errorMessage = "This meeting already has minutes."
+            return
+        }
+        let segments = document.transcripts.first { $0.kind == .cleaned }?.segments
+            ?? document.transcripts.first { $0.kind == .raw }?.segments
+        guard let segments, !segments.isEmpty else {
+            self.errorMessage = "Transcribe the meeting before generating minutes."
+            return
+        }
+
+        self.isGeneratingMinutes = true
+        self.errorMessage = nil
+        defer { self.isGeneratingMinutes = false }
+
+        do {
+            guard let loopbackURL = URL(string: "http://127.0.0.1:11434") else {
+                throw MeetingIntelligenceError.invalidResponse
+            }
+            let provider = try OllamaMeetingIntelligenceProvider(baseURL: loopbackURL)
+            let minutes = try await provider.generateMinutes(
+                MeetingIntelligenceRequest(
+                    meetingID: document.meeting.id,
+                    segments: segments,
+                    language: document.transcripts.first?.provenance.language ?? "unknown",
+                    model: provider.model
+                )
+            )
+            let updatedDocument = try FluidVoiceMeoDocument(
+                schemaVersion: document.schemaVersion,
+                meeting: document.meeting,
+                transcripts: document.transcripts,
+                minutes: document.minutes + [minutes]
             )
             try await self.repository.save(updatedDocument)
             self.documents = try await self.repository.listDocuments()
@@ -334,6 +382,7 @@ struct FluidVoiceMeoView: View {
                         .frame(maxWidth: .infinity, minHeight: 220)
                     } else {
                         self.transcriptSection(document)
+                        self.minutesSection(document)
                     }
                 }
                 .padding(28)
@@ -403,6 +452,24 @@ struct FluidVoiceMeoView: View {
                         .buttonStyle(.bordered)
                     }
                 }
+                if document.minutes.allSatisfy({ $0.meetingID != document.meeting.id }) {
+                    if self.model.isGeneratingMinutes {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Generating minutes…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button {
+                            Task { await self.model.generateMeetingMinutes() }
+                        } label: {
+                            Label("Generate minutes", systemImage: "list.clipboard")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(document.transcripts.isEmpty)
+                    }
+                }
             }
             ForEach(document.transcripts) { artifact in
                 VStack(alignment: .leading, spacing: 8) {
@@ -431,6 +498,66 @@ struct FluidVoiceMeoView: View {
                 .background(self.theme.palette.cardBackground, in: RoundedRectangle(cornerRadius: 10))
             }
         }
+    }
+
+    private func minutesSection(_ document: FluidVoiceMeoDocument) -> some View {
+        let meetingMinutes = document.minutes.filter { $0.meetingID == document.meeting.id }
+        guard !meetingMinutes.isEmpty else { return AnyView(EmptyView()) }
+        return AnyView(
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Minutes")
+                    .font(.title2.weight(.semibold))
+                ForEach(meetingMinutes) { minutes in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Summary")
+                            .font(.headline)
+                        Text(minutes.summary)
+                            .textSelection(.enabled)
+                        if !minutes.decisions.isEmpty {
+                            Text("Decisions")
+                                .font(.headline)
+                            ForEach(minutes.decisions) { decision in
+                                Label(decision.summary, systemImage: "checkmark.circle")
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        if !minutes.actionItems.isEmpty {
+                            Text("Action items")
+                                .font(.headline)
+                            ForEach(minutes.actionItems) { action in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label(action.summary, systemImage: "arrow.right.circle")
+                                        .textSelection(.enabled)
+                                    HStack(spacing: 12) {
+                                        if let owner = action.owner {
+                                            Text("Owner: \(owner)")
+                                        }
+                                        if let deadline = action.deadline {
+                                            Text("Deadline: \(deadline)")
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if !minutes.openQuestions.isEmpty {
+                            Text("Open questions")
+                                .font(.headline)
+                            ForEach(minutes.openQuestions, id: \.self) { question in
+                                Label(question, systemImage: "questionmark.circle")
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        Text("Model: \(minutes.model) · \(minutes.decisions.count) decision(s) · \(minutes.actionItems.count) action(s)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                    .background(self.theme.palette.cardBackground, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        )
     }
 
     private func status(for document: FluidVoiceMeoDocument) -> String {
