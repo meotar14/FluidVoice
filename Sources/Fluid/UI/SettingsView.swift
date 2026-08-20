@@ -385,6 +385,7 @@ struct SettingsView: View {
                             Divider().opacity(0.2)
 
                             // Automatic Updates
+							if FluidVoiceMeoProductPolicy.upstreamUpdateAllowed {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(alignment: .center) {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -561,6 +562,20 @@ struct SettingsView: View {
                                     .font(self.theme.typography.bodySmall)
                                     .foregroundStyle(self.settingsSecondaryText)
                             }
+							} else {
+								VStack(alignment: .leading, spacing: 8) {
+									Label("Updates disabled", systemImage: "lock.shield")
+										.font(self.theme.typography.bodyStrong)
+										.foregroundStyle(self.settingsTitleText)
+									Text("This build is managed by the Meo channel. The upstream FluidVoice updater is disabled here so it can never replace this application with an upstream build.")
+										.font(self.theme.typography.bodySmall)
+										.foregroundStyle(self.settingsSecondaryText)
+									Text("Current version: \(self.currentAppVersion)")
+										.font(self.theme.typography.bodySmall)
+										.foregroundStyle(self.settingsSecondaryText)
+								}
+								.padding(.vertical, 4)
+							}
                         }
                     }
                     .padding(16)

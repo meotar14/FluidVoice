@@ -21,6 +21,9 @@ struct MeetingTranscriptionView: View {
     @State private var showingCopyConfirmation = false
     @State private var isDropTargeted = false
     @State private var dropErrorMessage: String?
+    @State private var selectedAIProfileID: String?
+    @State private var isProcessingWithAI = false
+    @State private var aiProcessingError: String?
 
     enum ExportFormat: String, CaseIterable {
         case text = "Text (.txt)"
@@ -552,6 +555,8 @@ struct MeetingTranscriptionView: View {
                             .stroke(self.theme.palette.cardBorder.opacity(0.45), lineWidth: 1)
                     )
             )
+            self.aiProcessingControls(entry: entry)
+            self.aiOutputsSection(entry.aiOutputs)
         }
         .padding()
         .background(
@@ -559,6 +564,105 @@ struct MeetingTranscriptionView: View {
                 .fill(self.theme.palette.cardBackground)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.45), lineWidth: 1)
+                )
+        )
+    }
+
+    private func aiProcessingControls(entry: FileTranscriptionEntry) -> some View {
+        let profiles = FileTranscriptionAIIntegration.visibleProfiles()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Picker("Advanced Prompt", selection: Binding(
+                    get: { self.selectedAIProfileID ?? profiles.first?.id ?? "" },
+                    set: { self.selectedAIProfileID = $0 }
+                )) {
+                    if profiles.isEmpty {
+                        Text("No Advanced Prompts").tag("")
+                    } else {
+                        ForEach(profiles) { profile in
+                            Text(profile.name).tag(profile.id)
+                        }
+                    }
+                }
+                .frame(maxWidth: 260)
+                .disabled(profiles.isEmpty || self.isProcessingWithAI)
+
+                Button(action: {
+                    guard let profile = self.selectedAIProfile(from: profiles) else { return }
+                    self.aiProcessingError = nil
+                    self.isProcessingWithAI = true
+                    Task {
+                        defer { self.isProcessingWithAI = false }
+                        do {
+                            let result = try await FileTranscriptionAIIntegration.process(
+                                entry: entry,
+                                profile: profile
+                            )
+                            self.fileHistoryStore.upsertAIOutput(result.output, for: entry.id)
+                        } catch {
+                            self.aiProcessingError = error.localizedDescription
+                        }
+                    }
+                }) {
+                    Label(self.isProcessingWithAI ? "Processing…" : "Process with AI…", systemImage: "sparkles")
+                }
+                .disabled(profiles.isEmpty || self.isProcessingWithAI)
+                .help("Run the selected existing Advanced Prompt on this transcript")
+            }
+
+            if profiles.isEmpty {
+                Text("Create an Advanced Prompt in AI Enhancement settings first.")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+            }
+            if let error = self.aiProcessingError {
+                Text(error)
+                    .font(.callout)
+                    .foregroundColor(.red)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func selectedAIProfile(from profiles: [SettingsStore.DictationPromptProfile]) -> SettingsStore.DictationPromptProfile? {
+        if let selectedAIProfileID,
+           let selected = profiles.first(where: { $0.id == selectedAIProfileID })
+        {
+            return selected
+        }
+        return profiles.first
+    }
+
+    private func aiOutputsSection(_ outputs: [FileTranscriptionAIOutput]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(outputs) { output in
+                self.aiOutputCard(output)
+            }
+        }
+    }
+
+    private func aiOutputCard(_ output: FileTranscriptionAIOutput) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(output.profileName, systemImage: "sparkles")
+                    .font(.headline)
+                Spacer()
+                Text(output.model)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Text(output.text)
+                .font(.body)
+                .textSelection(.enabled)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(self.theme.palette.contentBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(self.theme.palette.cardBorder.opacity(0.45), lineWidth: 1)
                 )
         )

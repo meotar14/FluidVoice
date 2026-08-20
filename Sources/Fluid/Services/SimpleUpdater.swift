@@ -15,6 +15,7 @@ enum SimpleUpdateError: Error, LocalizedError {
     case codesignMismatch
     case rollbackUnavailable
     case rollbackRestoreFailed
+    case updatesDisabledForProduct
 
     var errorDescription: String? {
         switch self {
@@ -30,6 +31,7 @@ enum SimpleUpdateError: Error, LocalizedError {
         case .codesignMismatch: return "Downloaded app’s code signature does not match current app."
         case .rollbackUnavailable: return "No rollback backup is available."
         case .rollbackRestoreFailed: return "Failed to restore a previous version."
+        case .updatesDisabledForProduct: return "Updates are disabled for this product build."
         }
     }
 }
@@ -336,6 +338,9 @@ final class SimpleUpdater {
         repo: String,
         includePrerelease: Bool = false
     ) async throws {
+        guard FluidVoiceMeoProductPolicy.upstreamUpdateAllowed else {
+            throw SimpleUpdateError.updatesDisabledForProduct
+        }
         guard self.updateOperationGate.begin() else {
             throw SimpleUpdateError.updateAlreadyInProgress
         }

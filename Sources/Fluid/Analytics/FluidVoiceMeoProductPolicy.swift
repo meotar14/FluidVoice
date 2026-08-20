@@ -22,4 +22,20 @@ enum FluidVoiceMeoProductPolicy {
     static var analyticsEnabled: Bool {
         self.analyticsEnabled(bundleIdentifier: Bundle.main.bundleIdentifier)
     }
+
+    /// Whether the inherited upstream self-update mechanism (SimpleUpdater)
+    /// may replace this bundle. SimpleUpdater downloads the UPSTREAM
+    /// `altic-dev/Fluid-oss` release and swaps it over `Bundle.main`, so it
+    /// must never run under a Meo product identity — it would overwrite the
+    /// Meo build with the upstream app. Only the upstream bundle keeps the
+    /// upstream updater. Unknown/missing identities fail closed (disabled).
+    static func upstreamUpdateAllowed(bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        return bundleIdentifier == self.upstreamBundleIdentifier
+    }
+
+    /// Policy for the running process.
+    static var upstreamUpdateAllowed: Bool {
+        self.upstreamUpdateAllowed(bundleIdentifier: Bundle.main.bundleIdentifier)
+    }
 }

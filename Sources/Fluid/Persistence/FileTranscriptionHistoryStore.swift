@@ -20,6 +20,8 @@ struct FileTranscriptionEntry: Codable, Identifiable, Equatable {
     let text: String
     /// Speaker-attributed segments when diarization was enabled; empty otherwise.
     let speakerSegments: [SpeakerTranscriptSegment]
+    /// AI-processed outputs generated from this transcript via existing Advanced Prompt profiles.
+    let aiOutputs: [FileTranscriptionAIOutput]
 
     init(
         id: UUID = UUID(),
@@ -29,7 +31,8 @@ struct FileTranscriptionEntry: Codable, Identifiable, Equatable {
         processingTime: TimeInterval,
         confidence: Float,
         text: String,
-        speakerSegments: [SpeakerTranscriptSegment] = []
+        speakerSegments: [SpeakerTranscriptSegment] = [],
+        aiOutputs: [FileTranscriptionAIOutput] = []
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -39,6 +42,7 @@ struct FileTranscriptionEntry: Codable, Identifiable, Equatable {
         self.confidence = confidence
         self.text = text
         self.speakerSegments = speakerSegments
+        self.aiOutputs = aiOutputs
     }
 
     init(from result: TranscriptionResult) {
@@ -50,10 +54,11 @@ struct FileTranscriptionEntry: Codable, Identifiable, Equatable {
         self.confidence = result.confidence
         self.text = result.text
         self.speakerSegments = result.speakerSegments
+        self.aiOutputs = []
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, timestamp, fileName, duration, processingTime, confidence, text, speakerSegments
+        case id, timestamp, fileName, duration, processingTime, confidence, text, speakerSegments, aiOutputs
     }
 
     init(from decoder: Decoder) throws {
@@ -67,6 +72,8 @@ struct FileTranscriptionEntry: Codable, Identifiable, Equatable {
         self.text = try c.decode(String.self, forKey: .text)
         // Older history entries predate speaker labels — tolerate a missing key.
         self.speakerSegments = try c.decodeIfPresent([SpeakerTranscriptSegment].self, forKey: .speakerSegments) ?? []
+        // Backward compatible: entries without AI outputs decode as empty.
+        self.aiOutputs = try c.decodeIfPresent([FileTranscriptionAIOutput].self, forKey: .aiOutputs) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -80,6 +87,9 @@ struct FileTranscriptionEntry: Codable, Identifiable, Equatable {
         try c.encode(self.text, forKey: .text)
         if !self.speakerSegments.isEmpty {
             try c.encode(self.speakerSegments, forKey: .speakerSegments)
+        }
+        if !self.aiOutputs.isEmpty {
+            try c.encode(self.aiOutputs, forKey: .aiOutputs)
         }
     }
 
@@ -174,6 +184,32 @@ final class FileTranscriptionHistoryStore: ObservableObject {
         if self.selectedEntryID == id {
             self.selectedEntryID = self.entries.first?.id
         }
+        self.saveEntries()
+        DebugLogger.shared.debug(
+            "Deleted file transcription history entry",
+            source: "FileTranscriptionHistoryStore"
+        )
+    }
+
+    /// Attaches or replaces an AI-processed output for an existing history entry.
+    /// The original transcript text and speaker segments are preserved unchanged.
+    func upsertAIOutput(_ output: FileTranscriptionAIOutput, for entryID: UUID) {
+        guard let index = self.entries.firstIndex(where: { $0.id == entryID }) else { return }
+        let entry = self.entries[index]
+        var outputs = entry.aiOutputs
+        outputs.removeAll { $0.profileID == output.profileID }
+        outputs.insert(output, at: 0)
+        self.entries[index] = FileTranscriptionEntry(
+            id: entry.id,
+            timestamp: entry.timestamp,
+            fileName: entry.fileName,
+            duration: entry.duration,
+            processingTime: entry.processingTime,
+            confidence: entry.confidence,
+            text: entry.text,
+            speakerSegments: entry.speakerSegments,
+            aiOutputs: outputs
+        )
         self.saveEntries()
     }
 

@@ -39,6 +39,7 @@
 		F00D00000000000000000013 /* MeetingTranscriptArtifactFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000012 /* MeetingTranscriptArtifactFactory.swift */; };
 		F00D00000000000000000015 /* MeetingTranscriptArtifactFactoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000014 /* MeetingTranscriptArtifactFactoryTests.swift */; };
 		F00D00000000000000000019 /* FluidVoiceProviderAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000018 /* FluidVoiceProviderAdapterTests.swift */; };
+		0E1A155E7F4AC0CED01EDE0E /* FileTranscriptionAIIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17457466F4DE7F86E188638A /* FileTranscriptionAIIntegrationTests.swift */; };
 		F00D0000000000000000001A /* FluidVoiceMeoTerminology.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000001B /* FluidVoiceMeoTerminology.swift */; };
 		F00D0000000000000000001C /* TranscriptCleanupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D0000000000000000001D /* TranscriptCleanupService.swift */; };
 		F00D00000000000000000020 /* TranscriptCleanupServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00D00000000000000000021 /* TranscriptCleanupServiceTests.swift */; };
@@ -105,6 +106,7 @@
 		F00D00000000000000000012 /* MeetingTranscriptArtifactFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingTranscriptArtifactFactory.swift; sourceTree = "<group>"; };
 		F00D00000000000000000014 /* MeetingTranscriptArtifactFactoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingTranscriptArtifactFactoryTests.swift; sourceTree = "<group>"; };
 		F00D00000000000000000018 /* FluidVoiceProviderAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceProviderAdapterTests.swift; sourceTree = "<group>"; };
+		17457466F4DE7F86E188638A /* FileTranscriptionAIIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTranscriptionAIIntegrationTests.swift; sourceTree = "<group>"; };
 		F00D0000000000000000001B /* FluidVoiceMeoTerminology.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceMeoTerminology.swift; sourceTree = "<group>"; };
 		F00D0000000000000000001D /* TranscriptCleanupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCleanupService.swift; sourceTree = "<group>"; };
 		F00D00000000000000000021 /* TranscriptCleanupServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCleanupServiceTests.swift; sourceTree = "<group>"; };
@@ -198,7 +200,8 @@
 				7CFA1D0B2F500000C0DEF002 /* TypingServiceTransientPasteboardTests.swift */,
 				803000000000000000000001 /* MediaPlaybackServiceTests.swift */,
 				F00D0000000000000000000E /* FluidVoiceMeoViewModelTests.swift */,
-				F00D00000000000000000018 /* FluidVoiceProviderAdapterTests.swift */,
+								17457466F4DE7F86E188638A /* FileTranscriptionAIIntegrationTests.swift */,
+F00D00000000000000000018 /* FluidVoiceProviderAdapterTests.swift */,
 			);
 			path = FluidDictationIntegrationTests;
 			sourceTree = "<group>";
@@ -462,7 +465,8 @@
 				F00D00000000000000000009 /* FluidVoiceMeoFileMeetingRepositoryTests.swift in Sources */,
 				F00D0000000000000000000D /* FluidVoiceMeoViewModelTests.swift in Sources */,
 				F00D00000000000000000015 /* MeetingTranscriptArtifactFactoryTests.swift in Sources */,
-				F00D00000000000000000019 /* FluidVoiceProviderAdapterTests.swift in Sources */,
+								0E1A155E7F4AC0CED01EDE0E /* FileTranscriptionAIIntegrationTests.swift in Sources */,
+F00D00000000000000000019 /* FluidVoiceProviderAdapterTests.swift in Sources */,
 				F00D00000000000000000020 /* TranscriptCleanupServiceTests.swift in Sources */,
 				F00D00000000000000000027 /* MeetingIntelligenceProviderTests.swift in Sources */,
 				F00D00000000000000000029 /* FluidVoiceMeoPrivacyTests.swift in Sources */,
