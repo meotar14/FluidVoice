@@ -75,11 +75,16 @@ final class WhisperProvider: TranscriptionProvider {
     }
 
     private var modelDownloadURL: URL? {
+        guard self.selectedModel != .kinitWhisperLargeV3TurboSK else { return nil }
         let modelName = self.modelName
         let suffix = "-Q8_0.gguf"
         guard modelName.hasSuffix(suffix) else { return nil }
         let repoName = String(modelName.dropLast(suffix.count))
         return URL(string: "https://huggingface.co/handy-computer/\(repoName)-gguf/resolve/main/\(modelName)")
+    }
+
+    private var selectedWhisperLanguage: String? {
+        self.selectedModel == .kinitWhisperLargeV3TurboSK ? "sk" : nil
     }
 
     private var backend: Backend {
@@ -180,6 +185,13 @@ final class WhisperProvider: TranscriptionProvider {
         }
 
         if !FileManager.default.fileExists(atPath: self.modelURL.path) {
+            guard self.modelDownloadURL != nil else {
+                throw NSError(
+                    domain: "WhisperProvider",
+                    code: -8,
+                    userInfo: [NSLocalizedDescriptionKey: "\(targetModel.displayName) requires a local GGUF at \(self.modelURL.path)."]
+                )
+            }
             DebugLogger.shared.info("WhisperProvider: Downloading Whisper GGUF model...", source: "WhisperProvider")
             progressHandler?(.preparingDownload)
             try await self.downloadModel { progress in
@@ -311,7 +323,7 @@ final class WhisperProvider: TranscriptionProvider {
 
         let transcript = try await session.run(
             samples,
-            options: RunOptions(timestamps: .segment)
+            options: RunOptions(timestamps: .segment, language: self.selectedWhisperLanguage)
         )
         let fullText = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let segments = transcript.segments.map { segment in

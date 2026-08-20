@@ -4531,6 +4531,7 @@ final class SettingsStore: ObservableObject {
         case whisperSmall = "whisper-small"
         case whisperMedium = "whisper-medium"
         case whisperLargeTurbo = "whisper-large-turbo"
+        case kinitWhisperLargeV3TurboSK = "kinit-whisper-large-v3-turbo-sk"
         case whisperLarge = "whisper-large"
 
         var id: String {
@@ -4556,6 +4557,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return "Whisper Small"
             case .whisperMedium: return "Whisper Medium"
             case .whisperLargeTurbo: return "Whisper Large Turbo"
+            case .kinitWhisperLargeV3TurboSK: return "KInIT Whisper Large V3 Turbo SK"
             case .whisperLarge: return "Whisper Large"
             }
         }
@@ -4571,6 +4573,8 @@ final class SettingsStore: ObservableObject {
             case .nemotronOffline, .nemotronStreaming, .nemotronStreaming320: return "Around 40 Languages"
             case .appleSpeech: return "System Languages"
             case .appleSpeechAnalyzer: return "EN, ES, FR, DE, IT, JA, KO, PT, ZH"
+            case .kinitWhisperLargeV3TurboSK:
+                return "Slovak"
             case .whisperTiny, .whisperBase, .whisperSmall, .whisperMedium, .whisperLargeTurbo, .whisperLarge:
                 return "99 Languages"
             }
@@ -4593,6 +4597,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return "~257.3 MiB"
             case .whisperMedium: return "~793.0 MiB"
             case .whisperLargeTurbo: return "~845.3 MiB"
+            case .kinitWhisperLargeV3TurboSK: return "~845.3 MiB"
             case .whisperLarge: return "~1.55 GiB"
             }
         }
@@ -4611,6 +4616,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return 269_751_136
             case .whisperMedium: return 831_538_144
             case .whisperLargeTurbo: return 886_381_760
+            case .kinitWhisperLargeV3TurboSK: return 886_381_440
             case .whisperLarge: return 1_668_741_440
             case .appleSpeech, .appleSpeechAnalyzer: return 0
             }
@@ -4638,6 +4644,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return "whisper-small-Q8_0.gguf"
             case .whisperMedium: return "whisper-medium-Q8_0.gguf"
             case .whisperLargeTurbo: return "whisper-large-v3-turbo-Q8_0.gguf"
+            case .kinitWhisperLargeV3TurboSK: return "kinit-whisper-large-v3-turbo-sk-Q8_0.gguf"
             case .whisperLarge: return "whisper-large-v3-Q8_0.gguf"
             default: return nil
             }
@@ -4672,6 +4679,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return "small"
             case .whisperMedium: return "medium"
             case .whisperLargeTurbo: return "large-v3-turbo"
+            case .kinitWhisperLargeV3TurboSK: return "large-v3-turbo-sk"
             case .whisperLarge: return "large-v3"
             default: return nil
             }
@@ -4699,6 +4707,9 @@ final class SettingsStore: ObservableObject {
         static var availableModels: [SpeechModel] {
             allCases.filter { model in
                 if model == .whisperLargeTurbo, !CPUArchitecture.isAppleSilicon {
+                    return false
+                }
+                if model == .kinitWhisperLargeV3TurboSK, !CPUArchitecture.isAppleSilicon {
                     return false
                 }
                 if model == .whisperLarge, !CPUArchitecture.isAppleSilicon {
@@ -4755,6 +4766,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return "Balanced Speed & Accuracy"
             case .whisperMedium: return "Medium Quality"
             case .whisperLargeTurbo: return "Higher Quality but Faster"
+            case .kinitWhisperLargeV3TurboSK: return "Slovak Fine-Tuned Whisper"
             case .whisperLarge: return "Maximum Accuracy"
             }
         }
@@ -4795,6 +4807,8 @@ final class SettingsStore: ObservableObject {
                 return "High accuracy for demanding tasks. Requires more memory."
             case .whisperLargeTurbo:
                 return "Near-maximum accuracy with optimized speed."
+            case .kinitWhisperLargeV3TurboSK:
+                return "Slovak fine-tuned Whisper Large V3 Turbo for local meeting transcription."
             case .whisperLarge:
                 return "Best possible accuracy. Large download and memory usage."
             }
@@ -4823,6 +4837,8 @@ final class SettingsStore: ObservableObject {
                 return 5.0
             case .whisperLargeTurbo:
                 return 6.0
+            case .kinitWhisperLargeV3TurboSK:
+                return 6.0
             case .whisperLarge:
                 return 8.0
             }
@@ -4835,7 +4851,7 @@ final class SettingsStore: ObservableObject {
                 return "⚠️ Requires 8GB+ RAM. Best on newer Apple Silicon Macs."
             case .whisperLarge:
                 return "⚠️ Requires 10GB+ RAM. May crash on systems with limited memory."
-            case .whisperLargeTurbo:
+            case .whisperLargeTurbo, .kinitWhisperLargeV3TurboSK:
                 return "⚠️ Requires 8GB+ RAM. May be unstable on some systems."
             case .whisperMedium:
                 return "Requires 6GB+ RAM for stable operation."
@@ -4861,6 +4877,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return 3
             case .whisperMedium: return 2
             case .whisperLargeTurbo: return 3
+            case .kinitWhisperLargeV3TurboSK: return 3
             case .whisperLarge: return 1
             }
         }
@@ -4882,6 +4899,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return 4
             case .whisperMedium: return 4
             case .whisperLargeTurbo: return 5
+            case .kinitWhisperLargeV3TurboSK: return 5
             case .whisperLarge: return 5
             }
         }
@@ -4903,6 +4921,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return 0.60
             case .whisperMedium: return 0.40
             case .whisperLargeTurbo: return 0.65
+            case .kinitWhisperLargeV3TurboSK: return 0.60
             case .whisperLarge: return 0.20
             }
         }
@@ -4924,6 +4943,7 @@ final class SettingsStore: ObservableObject {
             case .whisperSmall: return 0.70
             case .whisperMedium: return 0.80
             case .whisperLargeTurbo: return 0.95
+            case .kinitWhisperLargeV3TurboSK: return 0.96
             case .whisperLarge: return 1.00
             }
         }
@@ -4956,7 +4976,7 @@ final class SettingsStore: ObservableObject {
         /// Large Whisper models are too slow for streaming, so they only do final transcription on stop.
         var supportsStreaming: Bool {
             switch self {
-            case .qwen3Asr, .whisperMedium, .whisperLargeTurbo, .whisperLarge:
+            case .qwen3Asr, .whisperMedium, .whisperLargeTurbo, .kinitWhisperLargeV3TurboSK, .whisperLarge:
                 return false // Too slow for real-time chunk processing
             default:
                 return true // All other models support streaming
@@ -5026,7 +5046,7 @@ final class SettingsStore: ObservableObject {
                 return .qwen
             case .cohereTranscribeSixBit:
                 return .cohere
-            case .whisperTiny, .whisperBase, .whisperSmall, .whisperMedium, .whisperLargeTurbo, .whisperLarge:
+            case .whisperTiny, .whisperBase, .whisperSmall, .whisperMedium, .whisperLargeTurbo, .kinitWhisperLargeV3TurboSK, .whisperLarge:
                 return .openai
             }
         }
@@ -5155,6 +5175,8 @@ final class SettingsStore: ObservableObject {
                 return "Cohere"
             case .appleSpeech, .appleSpeechAnalyzer:
                 return "Apple"
+            case .kinitWhisperLargeV3TurboSK:
+                return "KInIT"
             case .whisperTiny, .whisperBase, .whisperSmall, .whisperMedium, .whisperLargeTurbo, .whisperLarge:
                 return "OpenAI"
             }
@@ -5179,6 +5201,8 @@ final class SettingsStore: ObservableObject {
                 return "#FA6B3C"
             case .appleSpeech, .appleSpeechAnalyzer:
                 return "#A2AAAD" // Apple Gray
+            case .kinitWhisperLargeV3TurboSK:
+                return "#006EB6"
             case .whisperTiny, .whisperBase, .whisperSmall, .whisperMedium, .whisperLargeTurbo, .whisperLarge:
                 return "#10A37F" // OpenAI Teal
             }
