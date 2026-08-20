@@ -3,6 +3,14 @@ import TranscribeCpp
 
 /// TranscriptionProvider implementation using transcribe.cpp for Whisper GGUF models.
 final class WhisperProvider: TranscriptionProvider {
+    static let errorDomain = "WhisperProvider"
+    static let invalidModelFileErrorCode = -3
+    static let insufficientMemoryErrorCode = -4
+
+#if DEBUG
+    nonisolated(unsafe) static var availableMemoryGBOverride: (() -> Double)?
+#endif
+
     let name = "Whisper (Universal)"
 
     var isAvailable: Bool {
@@ -75,7 +83,9 @@ final class WhisperProvider: TranscriptionProvider {
     }
 
     private var modelDownloadURL: URL? {
-        guard self.selectedModel != .kinitWhisperLargeV3TurboSK else { return nil }
+        guard self.selectedModel != .kinitWhisperLargeV3TurboSK,
+              self.selectedModel != .kinitWhisperLargeV3SKF32Experimental
+        else { return nil }
         let modelName = self.modelName
         let suffix = "-Q8_0.gguf"
         guard modelName.hasSuffix(suffix) else { return nil }
@@ -84,7 +94,12 @@ final class WhisperProvider: TranscriptionProvider {
     }
 
     private var selectedWhisperLanguage: String? {
-        self.selectedModel == .kinitWhisperLargeV3TurboSK ? "sk" : nil
+        switch self.selectedModel {
+        case .kinitWhisperLargeV3TurboSK, .kinitWhisperLargeV3SKF32Experimental:
+            return "sk"
+        default:
+            return nil
+        }
     }
 
     private var backend: Backend {
@@ -149,7 +164,12 @@ final class WhisperProvider: TranscriptionProvider {
         else {
             return false
         }
-        return size.int64Value == targetModel.expectedDownloadBytes
+        guard size.int64Value == targetModel.expectedDownloadBytes else { return false }
+
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 4) else { return false }
+        return header == Data("GGUF".utf8)
     }
 
     func prepare(progressHandler: ((ModelPreparationProgress) -> Void)? = nil) async throws {
@@ -187,7 +207,7 @@ final class WhisperProvider: TranscriptionProvider {
         if !FileManager.default.fileExists(atPath: self.modelURL.path) {
             guard self.modelDownloadURL != nil else {
                 throw NSError(
-                    domain: "WhisperProvider",
+                    domain: Self.errorDomain,
                     code: -8,
                     userInfo: [NSLocalizedDescriptionKey: "\(targetModel.displayName) requires a local GGUF at \(self.modelURL.path)."]
                 )
@@ -202,8 +222,8 @@ final class WhisperProvider: TranscriptionProvider {
         guard self.isModelFileValid(at: self.modelURL, for: targetModel) else {
             try? FileManager.default.removeItem(at: self.modelURL)
             throw NSError(
-                domain: "WhisperProvider",
-                code: -3,
+                domain: Self.errorDomain,
+                code: Self.invalidModelFileErrorCode,
                 userInfo: [NSLocalizedDescriptionKey: "Whisper model file is missing or corrupted. Please re-download the model."]
             )
         }
@@ -217,18 +237,10 @@ final class WhisperProvider: TranscriptionProvider {
         )
 
         if availableMemoryGB < requiredMemoryGB {
-            let errorMessage = """
-            Insufficient memory for \(targetModel.displayName).
-            Required: \(String(format: "%.1f", requiredMemoryGB)) GB
-            Available: \(String(format: "%.1f", availableMemoryGB)) GB
-
-            Please try a smaller model or close other applications to free up memory.
-            """
-            DebugLogger.shared.error("WhisperProvider: \(errorMessage)", source: "WhisperProvider")
-            throw NSError(
-                domain: "WhisperProvider",
-                code: -4,
-                userInfo: [NSLocalizedDescriptionKey: errorMessage]
+            DebugLogger.shared.warning(
+                "WhisperProvider: Estimated available memory is below \(targetModel.displayName) recommendation; proceeding with native load. " +
+                    "Required: \(String(format: "%.1f", requiredMemoryGB))GB, Available estimate: \(String(format: "%.1f", availableMemoryGB))GB",
+                source: "WhisperProvider"
             )
         }
 
@@ -245,7 +257,7 @@ final class WhisperProvider: TranscriptionProvider {
            !runtimeBackend.contains("mtl")
         {
             throw NSError(
-                domain: "WhisperProvider",
+                domain: Self.errorDomain,
                 code: -7,
                 userInfo: [NSLocalizedDescriptionKey: "\(targetModel.displayName) loaded on \(loadedModel.backend), but Metal is required on Apple Silicon."]
             )
@@ -279,6 +291,12 @@ final class WhisperProvider: TranscriptionProvider {
     }
 
     private static func availableMemoryGB() -> Double {
+#if DEBUG
+        if let availableMemoryGBOverride {
+            return availableMemoryGBOverride()
+        }
+#endif
+
         var pageSize: vm_size_t = 0
         host_page_size(mach_host_self(), &pageSize)
 
@@ -315,7 +333,7 @@ final class WhisperProvider: TranscriptionProvider {
 
         guard let session = self.activeSession() else {
             throw NSError(
-                domain: "WhisperProvider",
+                domain: Self.errorDomain,
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Whisper model not loaded"]
             )
@@ -367,7 +385,7 @@ final class WhisperProvider: TranscriptionProvider {
     private func downloadModel(progressHandler: ((Double) -> Void)?) async throws {
         guard let url = self.modelDownloadURL else {
             throw NSError(
-                domain: "WhisperProvider",
+                domain: Self.errorDomain,
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Invalid Whisper model URL"]
             )

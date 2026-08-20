@@ -1288,6 +1288,85 @@ final class DictationE2ETests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
     }
 
+    @MainActor
+    func testASRPrepareRecovery_doesNotClearCacheForWhisperResourceFailure() async throws {
+        let resourceError = NSError(
+            domain: WhisperProvider.errorDomain,
+            code: WhisperProvider.insufficientMemoryErrorCode,
+            userInfo: [NSLocalizedDescriptionKey: "resource failure"]
+        )
+        let provider = PrepareRecoveryProvider(prepareResults: [.failure(resourceError)])
+        let service = ASRService()
+
+        do {
+            try await service.prepareProviderWithRecovery(
+                provider: provider,
+                modelsAlreadyCached: true,
+                progressHandler: { _ in }
+            )
+            XCTFail("Expected prepare to fail.")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, WhisperProvider.errorDomain)
+            XCTAssertEqual(error.code, WhisperProvider.insufficientMemoryErrorCode)
+        }
+
+        XCTAssertEqual(provider.prepareCallCount, 1)
+        XCTAssertEqual(provider.clearCacheCallCount, 0)
+    }
+
+    @MainActor
+    func testASRPrepareRecovery_clearsCacheForInvalidWhisperModelAndRetries() async throws {
+        let invalidModelError = NSError(
+            domain: WhisperProvider.errorDomain,
+            code: WhisperProvider.invalidModelFileErrorCode,
+            userInfo: [NSLocalizedDescriptionKey: "invalid model"]
+        )
+        let provider = PrepareRecoveryProvider(prepareResults: [.failure(invalidModelError), .success(())])
+        let service = ASRService()
+
+        try await service.prepareProviderWithRecovery(
+            provider: provider,
+            modelsAlreadyCached: true,
+            progressHandler: { _ in }
+        )
+
+        XCTAssertEqual(provider.prepareCallCount, 2)
+        XCTAssertEqual(provider.clearCacheCallCount, 1)
+    }
+
+    func testWhisperProvider_memoryEstimateBelowRequirementDoesNotHardRejectPrepare() async throws {
+        let modelDirectory = Self.modelDirectoryForRun()
+        try FileManager.default.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: modelDirectory.deletingLastPathComponent()) }
+
+        let model = SettingsStore.SpeechModel.whisperTiny
+        let ggufFilename = try XCTUnwrap(model.whisperModelFile)
+        let ggufURL = modelDirectory.appendingPathComponent(ggufFilename)
+        try Self.createSparseFile(at: ggufURL, size: model.expectedDownloadBytes)
+        let handle = try FileHandle(forWritingTo: ggufURL)
+        try handle.write(contentsOf: Data("GGUF".utf8))
+        try handle.close()
+
+        let provider = WhisperProvider(modelDirectory: modelDirectory, modelOverride: model)
+        guard provider.isAvailable else {
+            throw XCTSkip("TranscribeCpp backend is unavailable in this test environment.")
+        }
+
+        WhisperProvider.availableMemoryGBOverride = { 0.1 }
+        defer { WhisperProvider.availableMemoryGBOverride = nil }
+
+        do {
+            try await provider.prepare()
+            XCTFail("Expected sparse GGUF load to fail after the advisory memory check.")
+        } catch let error as NSError {
+            XCTAssertFalse(
+                error.domain == WhisperProvider.errorDomain &&
+                    error.code == WhisperProvider.insufficientMemoryErrorCode,
+                "Prepare must not hard-reject solely because estimated memory is below the model requirement."
+            )
+        }
+    }
+
     func testAppPromptBinding_profileOverridesModeSelection() {
         self.withPromptSettingsRestored {
             let settings = SettingsStore.shared
@@ -2529,6 +2608,46 @@ extension DictationE2ETests {
         let normalizedRulesBeforeLegacyRestore = settings.spokenFormattingActionRules
         settings.restore(from: legacyBackup.settings)
         XCTAssertEqual(settings.spokenFormattingActionRules, normalizedRulesBeforeLegacyRestore)
+    }
+
+    @MainActor
+    private final class PrepareRecoveryProvider: TranscriptionProvider {
+        let name = "PrepareRecoveryProvider"
+        var isAvailable: Bool { true }
+        private(set) var isReady = false
+        private(set) var prepareCallCount = 0
+        private(set) var clearCacheCallCount = 0
+
+        private var prepareResults: [Result<Void, Error>]
+
+        init(prepareResults: [Result<Void, Error>]) {
+            self.prepareResults = prepareResults
+        }
+
+        func prepare(progressHandler: ((ModelPreparationProgress) -> Void)?) async throws {
+            self.prepareCallCount += 1
+            guard self.prepareResults.isEmpty == false else {
+                self.isReady = true
+                return
+            }
+
+            switch self.prepareResults.removeFirst() {
+            case .success:
+                self.isReady = true
+            case .failure(let error):
+                throw error
+            }
+        }
+
+        func transcribe(_ samples: [Float]) async throws -> ASRTranscriptionResult {
+            ASRTranscriptionResult(text: "stub", confidence: 1.0)
+        }
+
+        func modelsExistOnDisk() -> Bool { true }
+
+        func clearCache() async throws {
+            self.clearCacheCallCount += 1
+        }
     }
 }
 

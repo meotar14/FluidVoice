@@ -4154,7 +4154,13 @@ final class ASRService: ObservableObject {
         )
     }
 
-    private func prepareProviderWithRecovery(
+    nonisolated static func shouldClearCachedModelAfterPrepareFailure(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        guard nsError.domain == WhisperProvider.errorDomain else { return false }
+        return nsError.code == WhisperProvider.invalidModelFileErrorCode
+    }
+
+    func prepareProviderWithRecovery(
         provider: TranscriptionProvider,
         modelsAlreadyCached: Bool,
         progressHandler: @escaping (ModelPreparationProgress) -> Void
@@ -4175,8 +4181,7 @@ final class ASRService: ObservableObject {
             firstError = error
             DebugLogger.shared.error("ASRService: First prepare attempt for \(provider.name) failed after \(String(format: "%.2f", Date().timeIntervalSince(start)))s", source: "ASRService")
             DebugLogger.shared.warning(
-                "ASRService: First prepare failed for \(provider.name): \(error). " +
-                    "Attempting a single recovery by clearing provider cache.",
+                "ASRService: First prepare failed for \(provider.name): \(error).",
                 source: "ASRService"
             )
         }
@@ -4190,6 +4195,18 @@ final class ASRService: ObservableObject {
                 domain: "ASRService",
                 code: -2000,
                 userInfo: [NSLocalizedDescriptionKey: "Provider preparation failed: \(self.errorSummary(from: firstError))"]
+            )
+        }
+
+        guard let firstError, Self.shouldClearCachedModelAfterPrepareFailure(firstError) else {
+            DebugLogger.shared.warning(
+                "ASRService: Skipping cache-clear recovery for \(provider.name); failure does not indicate model cache corruption.",
+                source: "ASRService"
+            )
+            throw firstError ?? NSError(
+                domain: "ASRService",
+                code: -2000,
+                userInfo: [NSLocalizedDescriptionKey: "Provider preparation failed."]
             )
         }
 
