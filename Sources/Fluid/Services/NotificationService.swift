@@ -9,6 +9,7 @@ enum NotificationService {
     enum Kind {
         static let aiProcessingFallback = "aiProcessingFallback"
         static let commandModeFailure = "commandModeFailure"
+        static let editModeFailure = "editModeFailure"
     }
 
     static func showAIProcessingFallback(error: String) {
@@ -71,6 +72,36 @@ enum NotificationService {
         }
     }
 
+    static func showEditModeFailure(error: String) {
+        guard SettingsStore.shared.notifyAIProcessingFailures else { return }
+
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                self.deliverEditModeFailure(error: error, using: center)
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, requestError in
+                    if let requestError {
+                        DebugLogger.shared.warning(
+                            "Notification permission request failed: \(requestError.localizedDescription)",
+                            source: "NotificationService"
+                        )
+                    }
+                    guard granted else { return }
+                    self.deliverEditModeFailure(error: error, using: center)
+                }
+            case .denied:
+                DebugLogger.shared.debug(
+                    "Skipping Edit Mode notification because notification permission is denied",
+                    source: "NotificationService"
+                )
+            @unknown default:
+                break
+            }
+        }
+    }
+
     private static func deliverAIProcessingFallback(error: String, using center: UNUserNotificationCenter) {
         let content = UNMutableNotificationContent()
         content.title = "AI Enhancement failed"
@@ -112,6 +143,29 @@ enum NotificationService {
             if let addError {
                 DebugLogger.shared.warning(
                     "Failed to show Command Mode notification: \(addError.localizedDescription)",
+                    source: "NotificationService"
+                )
+            }
+        }
+    }
+
+    private static func deliverEditModeFailure(error: String, using center: UNUserNotificationCenter) {
+        let content = UNMutableNotificationContent()
+        content.title = "Edit Mode failed"
+        content.body = error
+        content.sound = nil
+        content.userInfo = [UserInfoKey.kind: Kind.editModeFailure]
+
+        let request = UNNotificationRequest(
+            identifier: "edit-mode-failure-\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+
+        center.add(request) { addError in
+            if let addError {
+                DebugLogger.shared.warning(
+                    "Failed to show Edit Mode notification: \(addError.localizedDescription)",
                     source: "NotificationService"
                 )
             }

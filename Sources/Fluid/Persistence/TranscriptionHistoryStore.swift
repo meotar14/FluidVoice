@@ -8,6 +8,82 @@
 import Combine
 import Foundation
 
+struct TranscriptionHistoryAIOutput: Codable, Identifiable, Equatable {
+    let id: UUID
+    let createdAt: Date
+    let profileID: String
+    let profileName: String
+    let promptMode: SettingsStore.PromptMode
+    let text: String
+    let providerID: String
+    let model: String
+    let errorMessage: String?
+
+    init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        profileID: String,
+        profileName: String,
+        promptMode: SettingsStore.PromptMode,
+        text: String,
+        providerID: String,
+        model: String,
+        errorMessage: String? = nil
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.profileID = profileID
+        self.profileName = profileName
+        self.promptMode = promptMode
+        self.text = text
+        self.providerID = providerID
+        self.model = model
+        self.errorMessage = errorMessage
+    }
+
+    init(fileOutput: FileTranscriptionAIOutput) {
+        self.init(
+            id: fileOutput.id,
+            createdAt: fileOutput.createdAt,
+            profileID: fileOutput.profileID,
+            profileName: fileOutput.profileName,
+            promptMode: fileOutput.promptMode,
+            text: fileOutput.text,
+            providerID: fileOutput.providerID,
+            model: fileOutput.model,
+            errorMessage: nil
+        )
+    }
+
+    var isError: Bool {
+        !(self.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+}
+
+enum TranscriptionHistorySearch {
+    static func matches(in text: String, query: String) -> [Range<String.Index>] {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !trimmedQuery.isEmpty else { return [] }
+
+        var ranges: [Range<String.Index>] = []
+        var searchRange: Range<String.Index>? = text.startIndex..<text.endIndex
+        while let range = text.range(
+            of: trimmedQuery,
+            options: [.caseInsensitive, .diacriticInsensitive],
+            range: searchRange
+        ) {
+            ranges.append(range)
+            guard range.upperBound < text.endIndex else { break }
+            searchRange = range.upperBound..<text.endIndex
+        }
+        return ranges
+    }
+
+    static func matchCount(in text: String, query: String) -> Int {
+        self.matches(in: text, query: query).count
+    }
+}
+
 // MARK: - Transcription History Entry Model
 
 struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
@@ -25,6 +101,8 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
     /// message for display / debugging.
     let aiProcessingError: String?
     let audio: DictationAudioMetadata?
+    let isUserEdited: Bool
+    let aiOutputs: [TranscriptionHistoryAIOutput]
 
     init(
         id: UUID = UUID(),
@@ -36,7 +114,9 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
         wasAIProcessed: Bool,
         processingModel: String? = nil,
         aiProcessingError: String? = nil,
-        audio: DictationAudioMetadata? = nil
+        audio: DictationAudioMetadata? = nil,
+        isUserEdited: Bool = false,
+        aiOutputs: [TranscriptionHistoryAIOutput] = []
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -49,6 +129,8 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
         self.processingModel = processingModel
         self.aiProcessingError = aiProcessingError
         self.audio = audio
+        self.isUserEdited = isUserEdited
+        self.aiOutputs = aiOutputs
     }
 
     private init(
@@ -62,7 +144,9 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
         wasAIProcessed: Bool,
         processingModel: String?,
         aiProcessingError: String?,
-        audio: DictationAudioMetadata?
+        audio: DictationAudioMetadata?,
+        isUserEdited: Bool,
+        aiOutputs: [TranscriptionHistoryAIOutput]
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -75,6 +159,8 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
         self.processingModel = processingModel
         self.aiProcessingError = aiProcessingError
         self.audio = audio
+        self.isUserEdited = isUserEdited
+        self.aiOutputs = aiOutputs
     }
 
     init(from decoder: Decoder) throws {
@@ -90,11 +176,13 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
         self.processingModel = try container.decodeIfPresent(String.self, forKey: .processingModel)
         self.aiProcessingError = try container.decodeIfPresent(String.self, forKey: .aiProcessingError)
         self.audio = try container.decodeIfPresent(DictationAudioMetadata.self, forKey: .audio)
+        self.isUserEdited = try container.decodeIfPresent(Bool.self, forKey: .isUserEdited) ?? false
+        self.aiOutputs = try container.decodeIfPresent([TranscriptionHistoryAIOutput].self, forKey: .aiOutputs) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, timestamp, rawText, processedText, appName, windowTitle
-        case characterCount, wasAIProcessed, processingModel, aiProcessingError, audio
+        case characterCount, wasAIProcessed, processingModel, aiProcessingError, audio, isUserEdited, aiOutputs
     }
 
     /// Preview text for list display (first 80 chars)
@@ -144,7 +232,64 @@ struct TranscriptionHistoryEntry: Codable, Identifiable, Equatable {
             wasAIProcessed: self.wasAIProcessed,
             processingModel: self.processingModel,
             aiProcessingError: self.aiProcessingError,
-            audio: audio
+            audio: audio,
+            isUserEdited: self.isUserEdited,
+            aiOutputs: self.aiOutputs
+        )
+    }
+
+    func replacingProcessedText(_ text: String, isUserEdited: Bool) -> TranscriptionHistoryEntry {
+        TranscriptionHistoryEntry(
+            id: self.id,
+            timestamp: self.timestamp,
+            rawText: self.rawText,
+            processedText: text,
+            appName: self.appName,
+            windowTitle: self.windowTitle,
+            wasAIProcessed: self.wasAIProcessed,
+            processingModel: self.processingModel,
+            aiProcessingError: self.aiProcessingError,
+            audio: self.audio,
+            isUserEdited: isUserEdited,
+            aiOutputs: self.aiOutputs
+        )
+    }
+
+    func replacingTranscriptAfterRegeneration(
+        rawText: String,
+        processedText: String,
+        processingModel: String?
+    ) -> TranscriptionHistoryEntry {
+        TranscriptionHistoryEntry(
+            id: self.id,
+            timestamp: self.timestamp,
+            rawText: rawText,
+            processedText: processedText,
+            appName: self.appName,
+            windowTitle: self.windowTitle,
+            wasAIProcessed: false,
+            processingModel: processingModel,
+            aiProcessingError: nil,
+            audio: self.audio,
+            isUserEdited: false,
+            aiOutputs: self.aiOutputs
+        )
+    }
+
+    func replacingAIOutputs(_ outputs: [TranscriptionHistoryAIOutput]) -> TranscriptionHistoryEntry {
+        TranscriptionHistoryEntry(
+            id: self.id,
+            timestamp: self.timestamp,
+            rawText: self.rawText,
+            processedText: self.processedText,
+            appName: self.appName,
+            windowTitle: self.windowTitle,
+            wasAIProcessed: self.wasAIProcessed,
+            processingModel: self.processingModel,
+            aiProcessingError: self.aiProcessingError,
+            audio: self.audio,
+            isUserEdited: self.isUserEdited,
+            aiOutputs: outputs
         )
     }
 }
@@ -191,7 +336,9 @@ final class TranscriptionHistoryStore: ObservableObject {
         wasAIProcessed: Bool? = nil,
         processingModel: String? = nil,
         aiProcessingError: String? = nil,
-        audio: DictationAudioMetadata? = nil
+        audio: DictationAudioMetadata? = nil,
+        isUserEdited: Bool = false,
+        aiOutputs: [TranscriptionHistoryAIOutput] = []
     ) {
         // Skip empty transcriptions
         guard !processedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -206,7 +353,9 @@ final class TranscriptionHistoryStore: ObservableObject {
             wasAIProcessed: wasAIProcessed ?? (processingModel != nil && aiProcessingError == nil),
             processingModel: processingModel,
             aiProcessingError: aiProcessingError,
-            audio: audio
+            audio: audio,
+            isUserEdited: isUserEdited,
+            aiOutputs: aiOutputs
         )
 
         // Insert at beginning (newest first)
@@ -309,6 +458,47 @@ final class TranscriptionHistoryStore: ObservableObject {
         self.entries[index] = self.entries[index].replacingAudio(audio)
         self.saveEntries()
         self.pruneAudioToBudget()
+    }
+
+    func updateProcessedText(_ text: String, for entryID: UUID) {
+        guard let index = self.entries.firstIndex(where: { $0.id == entryID }) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.entries[index] = self.entries[index].replacingProcessedText(text, isUserEdited: true)
+        self.saveEntries()
+    }
+
+    func replaceTranscriptFromRegeneration(
+        id entryID: UUID,
+        text: String,
+        processingModel: String?
+    ) {
+        guard let index = self.entries.firstIndex(where: { $0.id == entryID }) else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.entries[index] = self.entries[index].replacingTranscriptAfterRegeneration(
+            rawText: trimmed,
+            processedText: trimmed,
+            processingModel: processingModel
+        )
+        self.saveEntries()
+    }
+
+    func upsertAIOutput(_ output: TranscriptionHistoryAIOutput, for entryID: UUID) {
+        guard let index = self.entries.firstIndex(where: { $0.id == entryID }) else { return }
+        var outputs = self.entries[index].aiOutputs
+        outputs.removeAll { $0.profileID == output.profileID }
+        outputs.insert(output, at: 0)
+        self.entries[index] = self.entries[index].replacingAIOutputs(outputs)
+        self.saveEntries()
+    }
+
+    func deleteAIOutput(id outputID: UUID, from entryID: UUID) {
+        guard let index = self.entries.firstIndex(where: { $0.id == entryID }) else { return }
+        var outputs = self.entries[index].aiOutputs
+        outputs.removeAll { $0.id == outputID }
+        self.entries[index] = self.entries[index].replacingAIOutputs(outputs)
+        self.saveEntries()
     }
 
     @discardableResult

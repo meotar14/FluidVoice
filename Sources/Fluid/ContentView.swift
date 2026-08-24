@@ -1286,7 +1286,7 @@ struct ContentView: View {
         case .rewriteMode:
             return AnyView(self.rewriteModeView)
         case .history:
-            return AnyView(TranscriptionHistoryView())
+            return AnyView(TranscriptionHistoryView(asrService: self.asr))
         }
     }
 
@@ -2906,8 +2906,17 @@ struct ContentView: View {
             self.hideOverlayAfterOutput()
         } else {
             await self.menuBarManager.finishProcessingAndHideOverlay()
-            DebugLogger.shared.error("Rewrite failed - no result", source: "ContentView")
+            let message = self.rewriteModeNoResultMessage(hasOriginalText: hasOriginalText)
+            NotificationService.showEditModeFailure(error: message)
+            DebugLogger.shared.error("Rewrite failed - no result | \(message)", source: "ContentView")
         }
+    }
+
+    private func rewriteModeNoResultMessage(hasOriginalText: Bool) -> String {
+        EditModeFailureMessage.noResult(
+            hasOriginalText: hasOriginalText,
+            originalTextCharacterCount: self.rewriteModeService.originalText.count
+        )
     }
 
     private func setActiveRecordingMode(_ mode: ActiveRecordingMode) {

@@ -4,13 +4,27 @@ import UniformTypeIdentifiers
 
 struct TranscriptionHistoryView: View {
     @ObservedObject private var historyStore = TranscriptionHistoryStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @Environment(\.theme) private var theme
+
+    let asrService: ASRService?
 
     @State private var searchQuery: String = ""
     @State private var showClearConfirmation: Bool = false
     @State private var showReportConfirmation: Bool = false
     @State private var selectedReportEntry: TranscriptionHistoryEntry?
     @State private var selectedEntryID: UUID?
+    @State private var editingEntryID: UUID?
+    @State private var editingDraftText = ""
+    @State private var selectedAIProfileID: String?
+    @State private var aiProcessingEntryID: UUID?
+    @State private var aiProcessingElapsedSeconds = 0
+    @State private var regeneratingEntryID: UUID?
+    @State private var actionErrorMessage: String?
+
+    init(asrService: ASRService? = nil) {
+        self.asrService = asrService
+    }
 
     private var filteredEntries: [TranscriptionHistoryEntry] {
         self.historyStore.search(query: self.searchQuery)
@@ -341,6 +355,15 @@ struct TranscriptionHistoryView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
 
+                        Button {
+                            self.startEditing(entry)
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
                         if self.hasAudio(entry) {
                             Button {
                                 self.exportPair(entry)
@@ -359,6 +382,24 @@ struct TranscriptionHistoryView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+
+                            Button {
+                                self.regenerateTranscript(for: entry)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if self.regeneratingEntryID == entry.id {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .fixedSize()
+                                    }
+                                    Label("Regenerate", systemImage: "arrow.clockwise")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(self.regeneratingEntryID != nil)
+                            .help("Run the current speech model again on the saved audio")
                         }
 
                         Button {
@@ -400,6 +441,10 @@ struct TranscriptionHistoryView: View {
                 Divider()
                     .opacity(0.3)
 
+                if let actionErrorMessage {
+                    self.inlineError(actionErrorMessage)
+                }
+
                 if let aiError = entry.aiProcessingError {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -425,21 +470,30 @@ struct TranscriptionHistoryView: View {
                     )
                 }
 
-                // Final Text Section
-                self.detailSection(
-                    title: "Final Text",
-                    content: entry.processedText,
-                    badge: entry.wasAIProcessed ? "AI Enhanced" : nil
-                )
+                if self.editingEntryID == entry.id {
+                    self.editSection(entry)
+                } else {
+                    self.detailSection(
+                        title: "Final Text",
+                        content: entry.processedText,
+                        badge: self.finalTextBadge(for: entry)
+                    )
+                }
 
                 // Raw Text Section (only if different)
-                if entry.wasAIProcessed {
+                if entry.wasAIProcessed || entry.isUserEdited {
                     self.detailSection(
                         title: "Original Transcription",
                         content: entry.rawText,
                         badge: nil,
                         isSecondary: true
                     )
+                }
+
+                self.historyAIControls(entry: entry)
+
+                if !entry.aiOutputs.isEmpty {
+                    self.historyAIOutputsSection(entry)
                 }
 
                 Divider()
@@ -479,7 +533,9 @@ struct TranscriptionHistoryView: View {
         badge: String?,
         isSecondary: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let matchCount = TranscriptionHistorySearch.matchCount(in: content, query: self.searchQuery)
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
@@ -498,9 +554,21 @@ struct TranscriptionHistoryView: View {
                                 .fill(self.theme.palette.accent.opacity(0.15))
                         )
                 }
+
+                if matchCount > 0 {
+                    Text("\(matchCount) \(matchCount == 1 ? "match" : "matches")")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                }
             }
 
-            Text(content)
+            Text(self.highlightedContent(content, query: self.searchQuery))
                 .font(.system(size: 14, design: .default))
                 .foregroundStyle(isSecondary ? .secondary : .primary)
                 .textSelection(.enabled)
@@ -511,6 +579,224 @@ struct TranscriptionHistoryView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10)
                         .stroke(self.theme.palette.cardBorder.opacity(isSecondary ? 0.35 : 0.5), lineWidth: 1)))
         }
+    }
+
+    private func editSection(_ entry: TranscriptionHistoryEntry) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Edit Final Text")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.5)
+
+                Text("Raw transcript is preserved")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(self.theme.palette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(self.theme.palette.accent.opacity(0.15))
+                    )
+
+                Spacer()
+
+                Button("Cancel") {
+                    self.stopEditing()
+                }
+                .controlSize(.small)
+
+                Button("Save") {
+                    self.historyStore.updateProcessedText(self.editingDraftText, for: entry.id)
+                    self.stopEditing()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(self.editingDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            TextEditor(text: self.$editingDraftText)
+                .font(.system(size: 14))
+                .scrollContentBackground(.hidden)
+                .padding(10)
+                .frame(minHeight: 220)
+                .background(RoundedRectangle(cornerRadius: 10)
+                    .fill(self.theme.palette.cardBackground)
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.5), lineWidth: 1)))
+        }
+    }
+
+    private func historyAIControls(entry: TranscriptionHistoryEntry) -> some View {
+        let profiles = FileTranscriptionAIIntegration.visibleProfiles()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Meeting Minutes")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.5)
+
+                Spacer()
+
+                Picker("Advanced Prompt", selection: self.aiProfileBinding(profiles: profiles)) {
+                    ForEach(profiles, id: \.id) { profile in
+                        Text(profile.name).tag(profile.id)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 220)
+                .disabled(profiles.isEmpty || self.aiProcessingEntryID != nil)
+
+                Button {
+                    self.processHistoryWithAI(entry: entry)
+                } label: {
+                    HStack(spacing: 6) {
+                        if self.aiProcessingEntryID == entry.id {
+                            ProgressView()
+                                .controlSize(.small)
+                                .fixedSize()
+                        }
+                        Label(entry.aiOutputs.isEmpty ? "Generate Meeting Minutes" : "Process Again", systemImage: "sparkles")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(profiles.isEmpty || self.aiProcessingEntryID != nil)
+            }
+
+            if self.aiProcessingEntryID == entry.id, let profile = self.selectedAIProfile(from: profiles) {
+                self.historyAIProcessingStatus(profile: profile)
+            } else if profiles.isEmpty {
+                Text("Create an Advanced Prompt in AI Enhancement settings first.")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private func historyAIProcessingStatus(profile: SettingsStore.DictationPromptProfile) -> some View {
+        let route = DictationProviderRoute.resolveForFileTranscriptionPrompt(
+            settings: self.settings,
+            profile: profile
+        )
+        let timeout: TimeInterval = ModelRepository.shared.isLocalEndpoint(route.baseURL) ? 3_600 : 120
+        let timeoutMinutes = Int(timeout / 60)
+        return HStack(alignment: .top, spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+                .fixedSize()
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AI model is processing")
+                    .font(.callout)
+                    .fontWeight(.medium)
+                Text("\(route.providerID) / \(route.model) • elapsed \(self.formatElapsedTime(self.aiProcessingElapsedSeconds)) • timeout \(timeoutMinutes)m")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(self.theme.palette.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.45), lineWidth: 1)
+                )
+        )
+    }
+
+    private func historyAIOutputsSection(_ entry: TranscriptionHistoryEntry) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Generated Outputs")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+                .tracking(0.5)
+
+            ForEach(entry.aiOutputs) { output in
+                self.historyAIOutputCard(output, entryID: entry.id)
+            }
+        }
+    }
+
+    private func historyAIOutputCard(_ output: TranscriptionHistoryAIOutput, entryID: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: output.isError ? "exclamationmark.triangle.fill" : "sparkles")
+                    .foregroundStyle(output.isError ? Color.orange : self.theme.palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(output.profileName)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("\(output.providerID) / \(output.model) • \(output.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                if !output.text.isEmpty {
+                    Button {
+                        self.copyToClipboard(output.text)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Copy output")
+                }
+                Button(role: .destructive) {
+                    self.historyStore.deleteAIOutput(id: output.id, from: entryID)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .help("Delete output")
+            }
+
+            Text(output.isError ? (output.errorMessage ?? "AI processing failed") : output.text)
+                .font(.system(size: 13))
+                .foregroundStyle(output.isError ? Color.orange : .primary)
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8)
+                    .fill(self.theme.palette.cardBackground.opacity(0.9)))
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10)
+            .fill(self.theme.palette.contentBackground)
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(self.theme.palette.cardBorder.opacity(0.45), lineWidth: 1)))
+    }
+
+    private func inlineError(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Color.orange)
+            Text(message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            Spacer()
+            Button {
+                self.actionErrorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.orange.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Color.orange.opacity(0.3), lineWidth: 1)
+                )
+        )
     }
 
     private func metadataGrid(_ entry: TranscriptionHistoryEntry) -> some View {
@@ -557,6 +843,148 @@ struct TranscriptionHistoryView: View {
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8)
             .fill(self.theme.palette.cardBackground.opacity(0.9)))
+    }
+
+    private func finalTextBadge(for entry: TranscriptionHistoryEntry) -> String? {
+        if entry.isUserEdited {
+            return "Edited"
+        }
+        if entry.wasAIProcessed {
+            return "AI Enhanced"
+        }
+        return nil
+    }
+
+    private func highlightedContent(_ content: String, query: String) -> AttributedString {
+        var attributed = AttributedString(content)
+        for range in TranscriptionHistorySearch.matches(in: content, query: query) {
+            guard let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                  let upper = AttributedString.Index(range.upperBound, within: attributed)
+            else {
+                continue
+            }
+            attributed[lower..<upper].backgroundColor = Color.yellow.opacity(0.45)
+            attributed[lower..<upper].foregroundColor = Color.primary
+        }
+        return attributed
+    }
+
+    private func startEditing(_ entry: TranscriptionHistoryEntry) {
+        self.editingEntryID = entry.id
+        self.editingDraftText = entry.processedText
+        self.actionErrorMessage = nil
+    }
+
+    private func stopEditing() {
+        self.editingEntryID = nil
+        self.editingDraftText = ""
+    }
+
+    private func aiProfileBinding(profiles: [SettingsStore.DictationPromptProfile]) -> Binding<String> {
+        Binding(
+            get: {
+                if let selected = self.selectedAIProfileID,
+                   profiles.contains(where: { $0.id == selected })
+                {
+                    return selected
+                }
+                return profiles.first?.id ?? ""
+            },
+            set: { self.selectedAIProfileID = $0 }
+        )
+    }
+
+    private func selectedAIProfile(from profiles: [SettingsStore.DictationPromptProfile]) -> SettingsStore.DictationPromptProfile? {
+        if let selectedAIProfileID,
+           let selected = profiles.first(where: { $0.id == selectedAIProfileID })
+        {
+            return selected
+        }
+        return profiles.first
+    }
+
+    private func processHistoryWithAI(entry: TranscriptionHistoryEntry) {
+        let profiles = FileTranscriptionAIIntegration.visibleProfiles()
+        guard let profile = self.selectedAIProfile(from: profiles) else { return }
+
+        self.actionErrorMessage = nil
+        self.aiProcessingEntryID = entry.id
+        self.aiProcessingElapsedSeconds = 0
+        let startedAt = Date()
+
+        Task {
+            let timerTask = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        self.aiProcessingElapsedSeconds = Int(Date().timeIntervalSince(startedAt))
+                    }
+                }
+            }
+            defer {
+                timerTask.cancel()
+                self.aiProcessingEntryID = nil
+                self.aiProcessingElapsedSeconds = 0
+            }
+
+            do {
+                let output = try await TranscriptionHistoryAIIntegration.process(
+                    entry: entry,
+                    profile: profile,
+                    settings: self.settings
+                )
+                self.historyStore.upsertAIOutput(output, for: entry.id)
+            } catch {
+                let output = TranscriptionHistoryAIIntegration.failureOutput(
+                    for: profile,
+                    error: error,
+                    settings: self.settings
+                )
+                self.historyStore.upsertAIOutput(output, for: entry.id)
+                self.actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func regenerateTranscript(for entry: TranscriptionHistoryEntry) {
+        guard let asrService else {
+            self.actionErrorMessage = "Regenerate Transcript is unavailable because History was opened without ASRService."
+            return
+        }
+        guard let url = DictationAudioHistoryStore.shared.audioFileURL(for: entry),
+              FileManager.default.fileExists(atPath: url.path)
+        else {
+            self.actionErrorMessage = "Saved audio is missing for this history entry."
+            return
+        }
+
+        self.actionErrorMessage = nil
+        self.regeneratingEntryID = entry.id
+        Task {
+            defer { self.regeneratingEntryID = nil }
+            do {
+                let transcription = try await asrService.transcribeFileForAPI(url)
+                let model = "Regenerated with \(SettingsStore.shared.selectedSpeechModel.displayName)"
+                self.historyStore.replaceTranscriptFromRegeneration(
+                    id: entry.id,
+                    text: transcription.result.text,
+                    processingModel: model
+                )
+            } catch {
+                self.actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func formatElapsedTime(_ seconds: Int) -> String {
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let seconds = seconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
     }
 
     private func copyToClipboard(_ text: String) {

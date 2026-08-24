@@ -98,6 +98,141 @@ final class DictationE2ETests: XCTestCase {
         XCTAssertNil(entry.clipboardText)
     }
 
+    func testTranscriptionHistorySearchCountsCaseAndDiacriticInsensitiveMatches() {
+        let text = "Meeting minutes: Mitíng pokračuje. meeting končí."
+
+        XCTAssertEqual(TranscriptionHistorySearch.matchCount(in: text, query: "meeting"), 2)
+        XCTAssertEqual(TranscriptionHistorySearch.matchCount(in: text, query: "miting"), 1)
+        XCTAssertEqual(TranscriptionHistorySearch.matchCount(in: text, query: "absent"), 0)
+    }
+
+    func testTranscriptionHistoryEntryRoundTripsAIOutputsBackwardCompatibly() throws {
+        let output = TranscriptionHistoryAIOutput(
+            profileID: "meeting-summary",
+            profileName: "Meeting Summary",
+            promptMode: .dictate,
+            text: "Minutes",
+            providerID: "ollama",
+            model: "qwen3.8:27b-mlx"
+        )
+        let entry = TranscriptionHistoryEntry(
+            rawText: "raw",
+            processedText: "final",
+            appName: "Notes",
+            windowTitle: "Meeting",
+            wasAIProcessed: false,
+            isUserEdited: true,
+            aiOutputs: [output]
+        )
+
+        let decoded = try JSONDecoder().decode(
+            TranscriptionHistoryEntry.self,
+            from: JSONEncoder().encode(entry)
+        )
+
+        XCTAssertTrue(decoded.isUserEdited)
+        XCTAssertEqual(decoded.aiOutputs, [output])
+
+        let legacy = """
+        {
+          "id":"11111111-1111-1111-1111-111111111111",
+          "timestamp":0,
+          "rawText":"raw",
+          "processedText":"final",
+          "appName":"Notes",
+          "windowTitle":"Meeting",
+          "characterCount":5,
+          "wasAIProcessed":false
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(TranscriptionHistoryEntry.self, from: Data(legacy.utf8))
+        XCTAssertFalse(legacyDecoded.isUserEdited)
+        XCTAssertEqual(legacyDecoded.aiOutputs, [])
+    }
+
+    func testTranscriptionHistoryEditingPreservesRawText() {
+        let entry = TranscriptionHistoryEntry(
+            rawText: "wrong Nitra",
+            processedText: "wrong Nitra",
+            appName: "Notes",
+            windowTitle: "Meeting",
+            wasAIProcessed: false
+        )
+
+        let edited = entry.replacingProcessedText("correct Nitra", isUserEdited: true)
+
+        XCTAssertEqual(edited.rawText, "wrong Nitra")
+        XCTAssertEqual(edited.processedText, "correct Nitra")
+        XCTAssertTrue(edited.isUserEdited)
+    }
+
+    func testTranscriptionHistoryRegenerationPreservesAIOutputsAndAudio() {
+        let audio = DictationAudioMetadata(
+            fileName: "20260824_11111111.wav",
+            durationMilliseconds: 1000,
+            byteCount: 32044,
+            sampleRate: 16_000,
+            channels: 1,
+            model: "Whisper"
+        )
+        let output = TranscriptionHistoryAIOutput(
+            profileID: "summary",
+            profileName: "Summary",
+            promptMode: .dictate,
+            text: "Old minutes",
+            providerID: "ollama",
+            model: "qwen"
+        )
+        let entry = TranscriptionHistoryEntry(
+            rawText: "old",
+            processedText: "edited",
+            appName: "Notes",
+            windowTitle: "Meeting",
+            wasAIProcessed: true,
+            audio: audio,
+            isUserEdited: true,
+            aiOutputs: [output]
+        )
+
+        let regenerated = entry.replacingTranscriptAfterRegeneration(
+            rawText: "new",
+            processedText: "new",
+            processingModel: "Regenerated with Whisper"
+        )
+
+        XCTAssertEqual(regenerated.rawText, "new")
+        XCTAssertEqual(regenerated.processedText, "new")
+        XCTAssertEqual(regenerated.audio, audio)
+        XCTAssertEqual(regenerated.aiOutputs, [output])
+        XCTAssertFalse(regenerated.isUserEdited)
+        XCTAssertFalse(regenerated.wasAIProcessed)
+    }
+
+    func testTranscriptionHistoryAIIntegrationUsesProcessedTextWithoutMutatingEntry() {
+        let entry = TranscriptionHistoryEntry(
+            rawText: "raw text",
+            processedText: "corrected text",
+            appName: "Notes",
+            windowTitle: "Meeting",
+            wasAIProcessed: false
+        )
+
+        let fileEntry = TranscriptionHistoryAIIntegration.fileEntry(from: entry)
+
+        XCTAssertEqual(fileEntry.text, "corrected text")
+        XCTAssertEqual(entry.rawText, "raw text")
+    }
+
+    func testEditModeNoResultForLargeSelectionPointsToHistoryMeetingMinutes() {
+        let message = EditModeFailureMessage.noResult(
+            hasOriginalText: true,
+            originalTextCharacterCount: 53_874
+        )
+
+        XCTAssertTrue(message.contains("History"))
+        XCTAssertTrue(message.contains("Generate Meeting Minutes"))
+    }
+
     func testTranscriptionStartSound_noneOptionHasNoFile() {
         XCTAssertEqual(SettingsStore.TranscriptionStartSound.none.displayName, "None")
         XCTAssertNil(SettingsStore.TranscriptionStartSound.none.startSoundFileName)
