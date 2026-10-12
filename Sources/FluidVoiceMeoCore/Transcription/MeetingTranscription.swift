@@ -59,7 +59,7 @@ public struct MeetingTranscriptionCapabilities: Hashable, Sendable {
 /// One transcribed span with a stable identity and timing. IDs are generated
 /// by the engine adapter and remain stable across re-runs of the pipeline so
 /// cleaned segments can reference them later.
-public struct MeetingTranscriptSegment: Identifiable, Hashable, Sendable {
+public struct MeoMeetingTranscriptSegment: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let startMilliseconds: Int64
     public let endMilliseconds: Int64
@@ -92,13 +92,13 @@ public struct MeetingTranscriptBackendMetadata: Hashable, Sendable {
 public struct MeetingTranscript: Hashable, Sendable {
     public let language: String
     public let detectedLanguage: String?
-    public let segments: [MeetingTranscriptSegment]
+    public let segments: [MeoMeetingTranscriptSegment]
     public let backend: MeetingTranscriptBackendMetadata
 
     public init(
         language: String,
         detectedLanguage: String? = nil,
-        segments: [MeetingTranscriptSegment],
+        segments: [MeoMeetingTranscriptSegment],
         backend: MeetingTranscriptBackendMetadata
     ) {
         self.language = language

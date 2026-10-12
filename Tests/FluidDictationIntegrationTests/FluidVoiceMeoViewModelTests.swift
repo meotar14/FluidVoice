@@ -128,13 +128,13 @@ struct FluidVoiceMeoViewModelTests {
         let fixture = try Self.makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.rootURL) }
 
-        let segmentA = MeetingTranscriptSegment(
+        let segmentA = MeoMeetingTranscriptSegment(
             id: try #require(UUID(uuidString: "11111111-1111-1111-1111-111111111111")),
             startMilliseconds: 0,
             endMilliseconds: 1_250,
             text: "Dobrý deň."
         )
-        let segmentB = MeetingTranscriptSegment(
+        let segmentB = MeoMeetingTranscriptSegment(
             id: try #require(UUID(uuidString: "22222222-2222-2222-2222-222222222222")),
             startMilliseconds: 1_250,
             endMilliseconds: 3_500,
@@ -186,7 +186,7 @@ struct FluidVoiceMeoViewModelTests {
             result: MeetingTranscript(
                 language: "",
                 detectedLanguage: "sk",
-                segments: [MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Ahoj.")],
+                segments: [MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Ahoj.")],
                 backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
             )
         )
@@ -265,7 +265,7 @@ struct FluidVoiceMeoViewModelTests {
         MeetingTranscript(
             language: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Ahoj."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Ahoj."),
             ],
             backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
         )
@@ -281,8 +281,8 @@ struct FluidVoiceMeoViewModelTests {
             result: MeetingTranscript(
                 language: "sk",
                 segments: [
-                    MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 4_000, text: "Začíname."),
-                    MeetingTranscriptSegment(startMilliseconds: 4_000, endMilliseconds: 9_000, text: "Pokračujeme."),
+                    MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 4_000, text: "Začíname."),
+                    MeoMeetingTranscriptSegment(startMilliseconds: 4_000, endMilliseconds: 9_000, text: "Pokračujeme."),
                 ],
                 backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
             )
@@ -385,7 +385,7 @@ struct FluidVoiceMeoViewModelTests {
         let engine = StubMeetingTranscriptionEngine(
             result: MeetingTranscript(
                 language: "sk",
-                segments: [MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 2_000, text: "Ahoj.")],
+                segments: [MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 2_000, text: "Ahoj.")],
                 backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
             )
         )
@@ -425,8 +425,8 @@ struct FluidVoiceMeoViewModelTests {
             result: MeetingTranscript(
                 language: "sk",
                 segments: [
-                    MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 4_000, text: "Začíname."),
-                    MeetingTranscriptSegment(startMilliseconds: 4_000, endMilliseconds: 9_000, text: "Pokračujeme."),
+                    MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 4_000, text: "Začíname."),
+                    MeoMeetingTranscriptSegment(startMilliseconds: 4_000, endMilliseconds: 9_000, text: "Pokračujeme."),
                 ],
                 backend: MeetingTranscriptBackendMetadata(engine: "Stub Engine", engineVersion: nil, model: "m")
             )

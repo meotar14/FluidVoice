@@ -63,7 +63,7 @@ struct FluidVoiceProviderAdapter: MeetingTranscriptionEngine {
             max(1, Int((Double(samplesPerChunk) / resampleRatio).rounded(.up)))
         )
 
-        var segments: [MeetingTranscriptSegment] = []
+        var segments: [MeoMeetingTranscriptSegment] = []
         var detectedLanguage: String?
         var currentFrame: AVAudioFramePosition = 0
 
@@ -102,7 +102,7 @@ struct FluidVoiceProviderAdapter: MeetingTranscriptionEngine {
                     let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty {
                         segments.append(
-                            MeetingTranscriptSegment(
+                            MeoMeetingTranscriptSegment(
                                 startMilliseconds: chunkStartMilliseconds,
                                 endMilliseconds: chunkEndMilliseconds,
                                 text: text
@@ -112,7 +112,7 @@ struct FluidVoiceProviderAdapter: MeetingTranscriptionEngine {
                 } else {
                     for backendSegment in result.segments {
                         segments.append(
-                            MeetingTranscriptSegment(
+                            MeoMeetingTranscriptSegment(
                                 startMilliseconds: chunkStartMilliseconds + backendSegment.startMilliseconds,
                                 endMilliseconds: chunkStartMilliseconds + backendSegment.endMilliseconds,
                                 text: backendSegment.text

@@ -191,11 +191,12 @@ enum FileTranscriptionAIIntegration {
 extension SettingsStore {
     func systemPrompt(forFileTranscriptionProfile profile: DictationPromptProfile) -> String {
         let mode = profile.mode.normalized
-        let body = Self.stripBasePrompt(for: mode, from: profile.prompt)
-        if mode == .dictate, self.sendCustomPromptOnly {
-            return body
+        // Upstream stores dictation prompts as explicit, complete prompts (the former
+        // "send custom prompt only" toggle was migrated into the profile itself).
+        if let explicit = self.shortcutOverrideSystemPrompt(for: profile, mode: mode) {
+            return explicit
         }
-        return Self.combineBasePrompt(for: mode, with: body)
+        return Self.combineBasePrompt(for: mode, with: Self.customPromptBody(profile.prompt, mode: mode))
     }
 }
 

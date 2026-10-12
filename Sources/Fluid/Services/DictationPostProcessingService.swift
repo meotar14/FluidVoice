@@ -36,11 +36,7 @@ struct DictationProviderRoute: Equatable {
         let configuredModel: String?
 
         if let dictationSlot {
-            let selection = self.effectivePromptSelection(
-                settings: settings,
-                dictationSlot: dictationSlot,
-                appBundleID: appBundleID
-            )
+            let selection = settings.resolvedDictationPromptSelection(for: dictationSlot, appBundleID: appBundleID)
             if selection == .off {
                 return Self(providerID: "", providerKey: "", baseURL: "", model: "", apiKey: "")
             }
@@ -55,7 +51,15 @@ struct DictationProviderRoute: Equatable {
                 selectedProviderID = providerID
                 configuredModel = model
             } else {
-                selectedProviderID = settings.selectedProviderID
+                let hasAppBinding = settings.appPromptBinding(for: .dictate, appBundleID: appBundleID) != nil
+                if selection == .default, !hasAppBinding, self.shouldUseLegacyPrivateAIRoute(
+                    selectedProviderID: settings.selectedProviderID,
+                    configuredProviderID: providerID,
+                    configuredModel: model
+                ) {
+                    return self.privateAIRoute(settings: settings)
+                }
+                selectedProviderID = self.externalFallbackProviderID(from: settings.selectedProviderID)
                 configuredModel = nil
             }
         } else {
@@ -63,8 +67,22 @@ struct DictationProviderRoute: Equatable {
             configuredModel = nil
         }
 
+        return self.build(
+            settings: settings,
+            selectedProviderID: selectedProviderID,
+            configuredModel: configuredModel,
+            providerAPIKeys: providerAPIKeys
+        )
+    }
+
+    private static func build(
+        settings: SettingsStore,
+        selectedProviderID: String,
+        configuredModel: String?,
+        providerAPIKeys: [String: String]? = nil
+    ) -> Self {
         let selectedModels = settings.selectedModelByProvider
-        let providerKeys = providerAPIKeys
+        let providerKeys = providerAPIKeys ?? settings.providerAPIKeys
 
         if let saved = settings.savedProviders.first(where: { $0.id == selectedProviderID }) {
             let key = "custom:\(saved.id)"
@@ -96,6 +114,38 @@ struct DictationProviderRoute: Equatable {
         )
     }
 
+    /// Where `.default` would route for dictation, regardless of what is selected now.
+    /// Mirrors the `.default` branch of `resolve` so the picker can drop an option that
+    /// would otherwise render as "Default · Unavailable".
+    static func resolveDictationDefault(settings: SettingsStore, appBundleID: String? = nil) -> Self {
+        let configuration = settings.dictationPromptConfiguration(for: .default)
+        let providerID = configuration.providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = configuration.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !providerID.isEmpty, !model.isEmpty {
+            return self.build(settings: settings, selectedProviderID: providerID, configuredModel: model)
+        }
+        let hasAppBinding = settings.appPromptBinding(for: .dictate, appBundleID: appBundleID) != nil
+        if !hasAppBinding, self.shouldUseLegacyPrivateAIRoute(
+            selectedProviderID: settings.selectedProviderID,
+            configuredProviderID: providerID,
+            configuredModel: model
+        ) {
+            return self.privateAIRoute(settings: settings)
+        }
+        return self.build(
+            settings: settings,
+            selectedProviderID: self.externalFallbackProviderID(from: settings.selectedProviderID),
+            configuredModel: nil
+        )
+    }
+
+    /// True when picking "Default" would actually reach a configured, verified provider.
+    static func isDictationDefaultAvailable(settings: SettingsStore, appBundleID: String? = nil) -> Bool {
+        let route = self.resolveDictationDefault(settings: settings, appBundleID: appBundleID)
+        guard !route.providerID.isEmpty, !route.model.isEmpty else { return false }
+        return DictationAIPostProcessingGate.isProviderConfigured(providerID: route.providerID, model: route.model)
+    }
+
     static func privateAIRoute(settings: SettingsStore) -> Self {
         guard let modelID = PrivateAIProviderPromptFormat.verifiedModelID(settings: settings) else {
             return Self(providerID: "", providerKey: "", baseURL: "", model: "", apiKey: "")
@@ -109,6 +159,51 @@ struct DictationProviderRoute: Equatable {
         )
     }
 
+    static func resolve(settings: SettingsStore, providerID: String, model: String) -> Self {
+        let trimmedProviderID = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerKeys = settings.providerAPIKeys
+        if let saved = settings.savedProviders.first(where: { $0.id == trimmedProviderID }) {
+            let key = "custom:\(saved.id)"
+            return Self(
+                providerID: trimmedProviderID,
+                providerKey: key,
+                baseURL: saved.baseURL,
+                model: trimmedModel,
+                apiKey: providerKeys[key] ?? providerKeys[trimmedProviderID] ?? ""
+            )
+        }
+        return Self(
+            providerID: trimmedProviderID,
+            providerKey: trimmedProviderID,
+            baseURL: ModelRepository.shared.defaultBaseURL(for: trimmedProviderID),
+            model: trimmedModel,
+            apiKey: providerKeys[trimmedProviderID] ?? ""
+        )
+    }
+
+    static func externalFallbackProviderID(from providerID: String) -> String {
+        let trimmed = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == PrivateAIProviderFeature.shared.providerID ? "" : trimmed
+    }
+
+    static func shouldUseLegacyPrivateAIRoute(
+        selectedProviderID: String,
+        configuredProviderID: String,
+        configuredModel: String
+    ) -> Bool {
+        selectedProviderID == PrivateAIProviderFeature.shared.providerID &&
+            configuredProviderID.isEmpty && configuredModel.isEmpty
+    }
+
+    static func allowsPrivateAIRoute(
+        selection: SettingsStore.DictationPromptSelection,
+        selectedProviderID: String
+    ) -> Bool {
+        selection == .privateAI ||
+            (selection == .default && selectedProviderID == PrivateAIProviderFeature.shared.providerID)
+    }
+
     static func resolveForPostProcessing(
         settings: SettingsStore,
         dictationSlot: SettingsStore.DictationShortcutSlot
@@ -120,29 +215,6 @@ struct DictationProviderRoute: Equatable {
             return self.resolve(settings: settings)
         }
         return self.resolve(settings: settings, dictationSlot: dictationSlot)
-    }
-
-    private static func effectivePromptSelection(
-        settings: SettingsStore,
-        dictationSlot: SettingsStore.DictationShortcutSlot,
-        appBundleID: String?
-    ) -> SettingsStore.DictationPromptSelection {
-        let selection = settings.dictationPromptSelection(for: dictationSlot)
-        guard selection != .off, selection != .privateAI else { return selection }
-
-        let usesOnlyAppBindings = settings.promptRoutingScope(for: .dictate) == .selectedAppsOnly
-        guard usesOnlyAppBindings || selection == .default else { return selection }
-        guard let binding = settings.appPromptBinding(for: .dictate, appBundleID: appBundleID) else {
-            return usesOnlyAppBindings ? .off : selection
-        }
-        guard let promptID = binding.promptID,
-              settings.dictationPromptProfiles.contains(where: {
-                  $0.id == promptID && $0.mode.normalized == .dictate
-              })
-        else {
-            return .default
-        }
-        return .profile(promptID)
     }
 }
 
@@ -159,6 +231,11 @@ final class DictationPostProcessingService {
     }
 
     func process(_ inputText: String, dictationSlot: SettingsStore.DictationShortcutSlot = .primary) async throws -> Result {
+        guard let summaryActivity = MeetingSummaryActivityCoordinator.shared.beginProcessing() else {
+            throw MeetingModelResidencyError.busy
+        }
+        defer { MeetingSummaryActivityCoordinator.shared.endProcessing(summaryActivity) }
+
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return Result(text: "", providerID: SettingsStore.shared.selectedProviderID, model: "")
@@ -177,12 +254,15 @@ final class DictationPostProcessingService {
             source: "DictationPostProcessingService"
         )
 
-        let usesPrivateAISelection = settings.dictationPromptSelection(for: dictationSlot) == .privateAI
-        guard usesPrivateAISelection || !resolved.usesPrivateAI else {
+        let allowsPrivateAIRoute = DictationProviderRoute.allowsPrivateAIRoute(
+            selection: settings.dictationPromptSelection(for: dictationSlot),
+            selectedProviderID: settings.selectedProviderID
+        )
+        guard allowsPrivateAIRoute || !resolved.usesPrivateAI else {
             throw AIProcessingError.noVerifiedProvider
         }
 
-        if usesPrivateAISelection,
+        if allowsPrivateAIRoute,
            resolved.usesPrivateAI || PrivateAIIntegrationService.shouldHandleDictation(model: resolved.model)
         {
             let response = try await PrivateAIIntegrationService.shared.enhanceDictation(
@@ -205,6 +285,7 @@ final class DictationPostProcessingService {
                     appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
                 )
             )
+            settings.recordFluidIntelligenceUse(output: response.outputText)
             return Result(
                 text: ASRService.applyGAAVFormatting(response.outputText),
                 providerID: resolved.providerID,
@@ -213,11 +294,7 @@ final class DictationPostProcessingService {
         }
 
         let promptText = settings.effectiveDictationSystemPrompt(for: dictationSlot, appBundleID: nil)
-        let systemPrompt = ""
-        let userMessageContent = SettingsStore.renderDictationUserMessage(
-            promptText: promptText,
-            transcript: trimmed
-        )
+        let request = DictationPromptRequest(promptText: promptText, transcript: trimmed)
 
         guard !resolved.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AIProcessingError.missingModel(provider: resolved.providerKey)
@@ -235,14 +312,8 @@ final class DictationPostProcessingService {
                 : config.parameterValue
         }
 
-        var messages: [[String: Any]] = []
-        if !systemPrompt.isEmpty {
-            messages.append(["role": "system", "content": systemPrompt])
-        }
-        messages.append(["role": "user", "content": userMessageContent])
-
         var config = LLMClient.Config(
-            messages: messages,
+            messages: request.messages,
             model: resolved.model,
             baseURL: resolved.baseURL,
             apiKey: resolved.apiKey,

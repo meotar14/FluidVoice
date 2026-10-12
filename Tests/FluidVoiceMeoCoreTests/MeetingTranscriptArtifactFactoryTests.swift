@@ -13,8 +13,8 @@ struct MeetingTranscriptArtifactFactoryTests {
         let transcript = MeetingTranscript(
             language: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_500, text: "Dobrý deň."),
-                MeetingTranscriptSegment(startMilliseconds: 1_500, endMilliseconds: 3_000, text: "Poďme na vec."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_500, text: "Dobrý deň."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 1_500, endMilliseconds: 3_000, text: "Poďme na vec."),
             ],
             backend: MeetingTranscriptBackendMetadata(engine: "transcribe.cpp", engineVersion: "0.1.2", model: "whisper-large-v3-Q8_0.gguf")
         )
@@ -39,9 +39,9 @@ struct MeetingTranscriptArtifactFactoryTests {
         let transcript = MeetingTranscript(
             language: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "   \n"),
-                MeetingTranscriptSegment(startMilliseconds: 1_000, endMilliseconds: 2_000, text: "Platí."),
-                MeetingTranscriptSegment(startMilliseconds: 2_000, endMilliseconds: 3_000, text: ""),
+                MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "   \n"),
+                MeoMeetingTranscriptSegment(startMilliseconds: 1_000, endMilliseconds: 2_000, text: "Platí."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 2_000, endMilliseconds: 3_000, text: ""),
             ],
             backend: MeetingTranscriptBackendMetadata(engine: "e", engineVersion: nil, model: "m")
         )
@@ -61,7 +61,7 @@ struct MeetingTranscriptArtifactFactoryTests {
         let transcript = MeetingTranscript(
             language: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 5_000, endMilliseconds: 1_000, text: "Zle."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 5_000, endMilliseconds: 1_000, text: "Zle."),
             ],
             backend: MeetingTranscriptBackendMetadata(engine: "e", engineVersion: nil, model: "m")
         )
@@ -80,7 +80,7 @@ struct MeetingTranscriptArtifactFactoryTests {
             language: "sk",
             detectedLanguage: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Text."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Text."),
             ],
             backend: MeetingTranscriptBackendMetadata(
                 engine: "transcribe.cpp",
@@ -107,7 +107,7 @@ struct MeetingTranscriptArtifactFactoryTests {
             language: "",
             detectedLanguage: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Text."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Text."),
             ],
             backend: MeetingTranscriptBackendMetadata(engine: "e", engineVersion: nil, model: "m")
         )
@@ -134,7 +134,7 @@ struct MeetingTranscriptArtifactFactoryTests {
         let transcript = MeetingTranscript(
             language: "sk",
             segments: [
-                MeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Ahoj."),
+                MeoMeetingTranscriptSegment(startMilliseconds: 0, endMilliseconds: 1_000, text: "Ahoj."),
             ],
             backend: MeetingTranscriptBackendMetadata(engine: "transcribe.cpp", engineVersion: nil, model: "whisper-large-v3-Q8_0.gguf")
         )

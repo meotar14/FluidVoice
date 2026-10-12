@@ -42,11 +42,10 @@ struct FileTranscriptionAIIntegrationTests {
         }
     }
 
-    @Test func sendCustomPromptOnlyOmitsBasePromptForDictateProfiles() throws {
+    @Test func explicitDictatePromptOmitsBasePrompt() throws {
         self.withPromptSettingsRestored {
             let settings = SettingsStore.shared
             self.resetPromptSettings(settings)
-            settings.sendCustomPromptOnly = true
             let profile = SettingsStore.DictationPromptProfile(
                 name: "Clean Transcript SK",
                 prompt: "Clean this transcript only.",
@@ -168,7 +167,6 @@ struct FileTranscriptionAIIntegrationTests {
     private func resetPromptSettings(_ settings: SettingsStore) {
         settings.dictationPromptProfiles = []
         settings.selectedDictationPromptID = nil
-        settings.sendCustomPromptOnly = false
         settings.dictationPromptConfigurations = [:]
         settings.selectedProviderID = "openai"
         settings.selectedModelByProvider = [:]
@@ -178,14 +176,12 @@ struct FileTranscriptionAIIntegrationTests {
         let settings = SettingsStore.shared
         let profiles = settings.dictationPromptProfiles
         let selected = settings.selectedDictationPromptID
-        let sendOnly = settings.sendCustomPromptOnly
         let configurations = settings.dictationPromptConfigurations
         let providerID = settings.selectedProviderID
         let selectedModels = settings.selectedModelByProvider
         defer {
             settings.dictationPromptProfiles = profiles
             settings.selectedDictationPromptID = selected
-            settings.sendCustomPromptOnly = sendOnly
             settings.dictationPromptConfigurations = configurations
             settings.selectedProviderID = providerID
             settings.selectedModelByProvider = selectedModels
