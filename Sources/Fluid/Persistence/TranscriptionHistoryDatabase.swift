@@ -135,7 +135,7 @@ final class TranscriptionHistoryWriter: @unchecked Sendable {
     init(defaults: UserDefaults = .standard, url: URL? = nil) {
         self.defaults = defaults
         self.url = url ?? URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent("Library/Application Support/FluidVoice/TranscriptionHistory.sqlite3")
+            .appendingPathComponent("Library/Application Support/\(AppSupportNamespace.folderName)/TranscriptionHistory.sqlite3")
     }
 
     func load() async throws -> [TranscriptionHistoryEntry] {

@@ -39,3 +39,60 @@ enum FluidVoiceMeoProductPolicy {
         self.upstreamUpdateAllowed(bundleIdentifier: Bundle.main.bundleIdentifier)
     }
 }
+
+/// Application Support folder for data inherited from upstream FluidVoice
+/// (history database, dictation audio, FluidMeet sessions, search index, dictionaries).
+///
+/// The upstream identity keeps `FluidVoice`. Every other identity (fail closed) uses
+/// `FluidVoiceMeo/App`, so an independently installed upstream app never shares or
+/// overwrites Meo data. The first use under a Meo identity copies the upstream-named
+/// folder once (APFS clone, never moved or deleted) so existing Meo data is kept.
+enum AppSupportNamespace {
+    static let upstreamFolderName = "FluidVoice"
+    static let meoFolderName = "FluidVoiceMeo/App"
+
+    static func folderName(bundleIdentifier: String?) -> String {
+        bundleIdentifier == FluidVoiceMeoProductPolicy.upstreamBundleIdentifier
+            ? self.upstreamFolderName
+            : self.meoFolderName
+    }
+
+    /// Folder name for the running product. Triggers the one-time migration first.
+    static var folderName: String {
+        _ = self.migrationResult
+        return self.folderName(bundleIdentifier: Bundle.main.bundleIdentifier)
+    }
+
+    private static let migrationResult: Bool = {
+        // Test hosts must not copy the developer's real data.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              AppSupportNamespace.folderName(bundleIdentifier: Bundle.main.bundleIdentifier) == AppSupportNamespace.meoFolderName,
+              let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return false }
+        return AppSupportNamespace.migrateIfNeeded(base: base)
+    }()
+
+    /// Copies `<base>/FluidVoice` to `<base>/FluidVoiceMeo/App` when the destination is absent.
+    /// Copies into a sibling temp folder and renames, so a crash never leaves a half-built
+    /// destination that would look migrated.
+    @discardableResult
+    static func migrateIfNeeded(base: URL, fileManager: FileManager = .default) -> Bool {
+        let source = base.appendingPathComponent(self.upstreamFolderName, isDirectory: true)
+        let destination = base.appendingPathComponent(self.meoFolderName, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard !fileManager.fileExists(atPath: destination.path),
+              fileManager.fileExists(atPath: source.path, isDirectory: &isDirectory), isDirectory.boolValue
+        else { return false }
+        let staging = destination.deletingLastPathComponent().appendingPathComponent("App.migrating", isDirectory: true)
+        do {
+            try fileManager.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fileManager.removeItem(at: staging)
+            try fileManager.copyItem(at: source, to: staging)
+            try fileManager.moveItem(at: staging, to: destination)
+            return true
+        } catch {
+            try? fileManager.removeItem(at: staging)
+            return false
+        }
+    }
+}

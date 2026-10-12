@@ -46,6 +46,7 @@ The upstream app uses `com.FluidApp.app`. Keeping it would make FluidVoice Meo a
 | Caches / Whisper models (`~/Library/Caches/<bundle-id>/WhisperModels`) | caches dir is bundle-id scoped → now isolated |
 | LaunchServices / app registration | bundle id → now isolated |
 | Keychain | now **isolated** (2026-08-18): `KeychainNamespace` derives the service name from the product identity — Meo uses `com.fluidvoicemeo.provider-api-keys`, upstream identity keeps `com.fluidvoice.provider-api-keys` (unchanged). One-time conservative migration copies upstream-namespace provider keys into the Meo namespace (never overwrites the destination, never deletes the source, guarded by `ProviderAPIKeyMeoNamespaceMigrationDone`). |
+| Application Support (upstream-derived data: history DB, dictation audio, FluidMeet `Meetings`, search index, dictionaries) | **isolated** (2026-10-12): `AppSupportNamespace` maps the upstream identity to `FluidVoice` and every other identity to `FluidVoiceMeo/App`; first launch copies (never moves or deletes) the old `FluidVoice` folder once. Meo documents stay in `FluidVoiceMeo/Meetings`. |
 | Analytics | **OFF by product policy** (2026-08-18): `FluidVoiceMeoProductPolicy` gates `AnalyticsService.bootstrap()`, `setEnabled(_:)` and `submit(...)` — the Meo product identity never initializes analytics, never creates the analytics database/identity, and never starts the flush loop, regardless of the mutable `shareAnonymousAnalytics` preference (which is upstream's default-ON toggle and is inert in Meo). Runtime-verified: launching FluidVoice Meo creates no analytics database and makes no outbound analytics connections, even during onboarding (which calls the gated analytics APIs). |
 
 ### Migration / compatibility
@@ -209,3 +210,10 @@ Constraints:
 - Upstream integration: `integration/upstream-<date>` (ephemeral, per update).
 - Releases: `release/meo-vX.Y.Z` + tag `meo-vX.Y.Z`, artifact `FluidVoice Meo.dmg` containing `FluidVoice Meo.app`.
 - Never rewrite existing Meo commits; never squash Meo history; no force-push.
+
+## 13. Upstream v1.6.11 integration (2026-10-12)
+
+- Integrated at source level on `integration/upstream-v1.6.11` (merge of tag `v1.6.11`, 9bf99b4).
+- Upstream updater is fully gated (`fetchReleases` is the choke point); upstream analytics stay gated by `FluidVoiceMeoProductPolicy`.
+- Upstream moved file transcription into `FileTranscriptionView`; Meo "Process with AI" lives there now.
+- Known environment-dependent test: `testPromptTestConfigurationUsesDraftProviderInsteadOfGlobalProvider` fails when the real Keychain holds an `ollama` key.

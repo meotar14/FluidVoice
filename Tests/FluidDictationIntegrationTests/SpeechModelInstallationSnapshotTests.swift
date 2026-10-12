@@ -301,6 +301,7 @@ final class SpeechModelInstallationSnapshotTests: XCTestCase {
         XCTAssertEqual(reopened.snapshot.sequence, 3)
         XCTAssertEqual(reopened.snapshot.rejectedManifestHashes, [firstHash, secondHash], "Overlapping processes must retain both failures after restart")
         XCTAssertEqual(CompactSpeechModelReleaseCatalog.cacheFolderName(bundleIdentifier: "com.FluidApp.app", isDebug: false), "FluidVoice")
+        XCTAssertEqual(CompactSpeechModelReleaseCatalog.cacheFolderName(bundleIdentifier: "com.fluidvoicemeo.app", isDebug: false), "FluidVoiceMeo/App")
         XCTAssertEqual(CompactSpeechModelReleaseCatalog.cacheFolderName(bundleIdentifier: "com.FluidApp.app.debug", isDebug: true), "FluidVoice/com.FluidApp.app.debug")
     }
 
