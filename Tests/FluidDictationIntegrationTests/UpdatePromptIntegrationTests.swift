@@ -578,6 +578,8 @@ private final class UpdateTestContext {
         UpdateFixtureURLProtocol.register(self.fixture, token: self.token)
         self.updater = SimpleUpdater(session: self.session, defaults: self.defaults, promptPresenter: self.presenter)
         self.updater.simulationInstallHandler = {}
+        // Fixture-backed session only; the Meo product gate stays closed in production.
+        self.updater.upstreamUpdatesAllowed = { true }
     }
 
     func cleanup() {

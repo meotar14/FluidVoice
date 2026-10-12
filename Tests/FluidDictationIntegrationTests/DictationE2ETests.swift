@@ -1785,6 +1785,9 @@ extension DictationE2ETests {
         let ggufURL = modelDirectory.appendingPathComponent(ggufFilename)
         let legacyURL = modelDirectory.appendingPathComponent(legacyFilename)
         try Self.createSparseFile(at: ggufURL, size: model.expectedDownloadBytes)
+        let headerHandle = try FileHandle(forWritingTo: ggufURL)
+        try headerHandle.write(contentsOf: Data("GGUF".utf8))
+        try headerHandle.close()
         try Data([0x01, 0x02, 0x03]).write(to: legacyURL)
 
         let provider = WhisperProvider(modelDirectory: modelDirectory, modelOverride: model)

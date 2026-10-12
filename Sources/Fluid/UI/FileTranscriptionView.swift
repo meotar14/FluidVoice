@@ -38,6 +38,7 @@ struct FileTranscriptionView: View {
     @State private var showingClearConfirmation = false
     @State private var selectedAIProfileID: String?
     @State private var isProcessingWithAI = false
+    @State private var aiProcessingElapsedSeconds = 0
     @State private var aiProcessingError: String?
 
     private struct RowMetadata {
@@ -773,9 +774,24 @@ struct FileTranscriptionView: View {
                 Button(action: {
                     guard let profile = self.selectedAIProfile(from: profiles) else { return }
                     self.aiProcessingError = nil
+                    self.aiProcessingElapsedSeconds = 0
                     self.isProcessingWithAI = true
+                    let startedAt = Date()
                     Task {
-                        defer { self.isProcessingWithAI = false }
+                        let timerTask = Task {
+                            while !Task.isCancelled {
+                                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                                guard !Task.isCancelled else { return }
+                                await MainActor.run {
+                                    self.aiProcessingElapsedSeconds = Int(Date().timeIntervalSince(startedAt))
+                                }
+                            }
+                        }
+                        defer {
+                            timerTask.cancel()
+                            self.isProcessingWithAI = false
+                            self.aiProcessingElapsedSeconds = 0
+                        }
                         do {
                             let result = try await FileTranscriptionAIIntegration.process(
                                 entry: entry,
@@ -791,6 +807,10 @@ struct FileTranscriptionView: View {
                 }
                 .disabled(profiles.isEmpty || self.isProcessingWithAI)
                 .help("Run the selected existing Advanced Prompt on this transcript")
+            }
+
+            if self.isProcessingWithAI, let profile = self.selectedAIProfile(from: profiles) {
+                self.aiProcessingStatus(profile: profile)
             }
 
             if profiles.isEmpty {
@@ -814,6 +834,53 @@ struct FileTranscriptionView: View {
             return selected
         }
         return profiles.first
+    }
+
+    private func aiProcessingStatus(profile: SettingsStore.DictationPromptProfile) -> some View {
+        let route = DictationProviderRoute.resolveForFileTranscriptionPrompt(
+            settings: self.settings,
+            profile: profile
+        )
+        let timeout = FileTranscriptionAIIntegration.timeoutSeconds(for: route)
+        let timeoutMinutes = Int(timeout / 60)
+        return HStack(alignment: .top, spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+                .fixedSize()
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AI model is processing")
+                    .font(.callout)
+                    .fontWeight(.medium)
+                Text("\(route.providerID) / \(route.model) • elapsed \(self.formatElapsedTime(self.aiProcessingElapsedSeconds)) • timeout \(timeoutMinutes)m")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                if ModelRepository.shared.isLocalEndpoint(route.baseURL) {
+                    Text("Local models can take several minutes on long transcripts. Leave this window open.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(self.theme.palette.contentBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(self.theme.palette.cardBorder.opacity(0.45), lineWidth: 1)
+                )
+        )
+    }
+
+    private func formatElapsedTime(_ seconds: Int) -> String {
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let seconds = seconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
     }
 
     private func aiOutputsSection(_ outputs: [FileTranscriptionAIOutput]) -> some View {

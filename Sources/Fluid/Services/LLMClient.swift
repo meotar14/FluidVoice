@@ -499,7 +499,8 @@ final nonisolated class LLMClient: @unchecked Sendable {
     private func processNonStreaming(request: URLRequest, config: Config) async throws -> Response {
         DebugLogger.shared.debug("LLMClient: Making non-streaming request to \(request.url?.absoluteString ?? "unknown")", source: "LLMClient")
 
-        let (data, response) = try await self.session.data(for: request)
+        let activeSession = self.session(for: config.timeoutSeconds)
+        let (data, response) = try await activeSession.data(for: request)
         self.benchmark(config, "response_data bytes=\(data.count)")
 
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
@@ -526,6 +527,16 @@ final nonisolated class LLMClient: @unchecked Sendable {
         }
         self.benchmark(config, "response_decoded")
         return parsed
+    }
+
+    private func session(for timeout: TimeInterval?) -> URLSession {
+        guard let timeout, timeout != Self.defaultTimeoutSeconds else {
+            return self.session
+        }
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = max(timeout, timeout * 2)
+        return URLSession(configuration: config)
     }
 
     private func processResponsesStreaming(request: URLRequest, config: Config) async throws -> Response {

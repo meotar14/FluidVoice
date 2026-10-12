@@ -146,6 +146,26 @@ struct FileTranscriptionAIIntegrationTests {
         }
     }
 
+    @Test func localRoutesUseLongProcessingTimeout() {
+        let local = DictationProviderRoute(
+            providerID: "ollama",
+            providerKey: "ollama",
+            baseURL: "http://localhost:11434/v1",
+            model: "qwen3.8:27b-mlx",
+            apiKey: ""
+        )
+        let remote = DictationProviderRoute(
+            providerID: "openai",
+            providerKey: "openai",
+            baseURL: "https://api.openai.com/v1",
+            model: "gpt-4.1",
+            apiKey: "key"
+        )
+
+        #expect(FileTranscriptionAIIntegration.timeoutSeconds(for: local) == 3_600)
+        #expect(FileTranscriptionAIIntegration.timeoutSeconds(for: remote) == 120)
+    }
+
     private func makeEntry(
         text: String,
         speakerSegments: [SpeakerTranscriptSegment] = [],

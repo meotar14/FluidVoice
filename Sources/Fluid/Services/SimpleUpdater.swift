@@ -144,6 +144,10 @@ final class SimpleUpdater: ObservableObject {
         self.updatePrompts = promptPresenter
     }
 
+    /// Meo product policy gate. Production always uses the bundle-identity policy; only
+    /// fixture-backed tests (which never reach the real upstream) override it.
+    var upstreamUpdatesAllowed: () -> Bool = { FluidVoiceMeoProductPolicy.upstreamUpdateAllowed }
+
     @Published private(set) var availableUpdateVersion: String?
     @Published private(set) var isCheckingForUpdates = false
     @Published private(set) var isUpdateInProgress = false
@@ -353,7 +357,7 @@ final class SimpleUpdater: ObservableObject {
         repo: String,
         includePrerelease: Bool = false
     ) async throws -> (hasUpdate: Bool, latestVersion: String) {
-        guard FluidVoiceMeoProductPolicy.upstreamUpdateAllowed else {
+        guard self.upstreamUpdatesAllowed() else {
             throw SimpleUpdateError.updatesDisabledForProduct
         }
         guard !self.isUpdateInProgress else {
@@ -425,7 +429,7 @@ final class SimpleUpdater: ObservableObject {
 
     private func startUpdateCheck(explicit: Bool) {
         // Meo product policy: never query or advertise upstream releases.
-        guard FluidVoiceMeoProductPolicy.upstreamUpdateAllowed else {
+        guard self.upstreamUpdatesAllowed() else {
             if explicit {
                 self.showUpdateCheckResult(
                     title: "Updates are managed separately",
@@ -569,7 +573,7 @@ final class SimpleUpdater: ObservableObject {
         includePrerelease: Bool = false,
         expectedVersion: String? = nil
     ) async throws {
-        guard FluidVoiceMeoProductPolicy.upstreamUpdateAllowed else {
+        guard self.upstreamUpdatesAllowed() else {
             throw SimpleUpdateError.updatesDisabledForProduct
         }
         guard self.updateOperationGate.begin() else {
@@ -783,7 +787,7 @@ final class SimpleUpdater: ObservableObject {
 
     private func fetchReleases(owner: String, repo: String) async throws -> [GHRelease] {
         // Single choke point: no upstream release metadata is requested under a Meo identity.
-        guard FluidVoiceMeoProductPolicy.upstreamUpdateAllowed else {
+        guard self.upstreamUpdatesAllowed() else {
             throw SimpleUpdateError.updatesDisabledForProduct
         }
         guard let releasesURL = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases") else {

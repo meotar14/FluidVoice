@@ -183,8 +183,15 @@ enum FileTranscriptionAIIntegration {
             temperature: settings.isTemperatureUnsupported(route.model) ? nil : 0.2,
             extraParameters: extraParams
         )
-        config.timeoutSeconds = 120
+        config.timeoutSeconds = self.timeoutSeconds(for: route)
+        if ModelRepository.shared.isLocalEndpoint(route.baseURL) {
+            config.maxRetries = 1
+        }
         return config
+    }
+
+    static func timeoutSeconds(for route: DictationProviderRoute) -> TimeInterval {
+        ModelRepository.shared.isLocalEndpoint(route.baseURL) ? 3_600 : 120
     }
 }
 
