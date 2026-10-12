@@ -59,9 +59,16 @@ enum AppSupportNamespace {
 
     /// Folder name for the running product. Triggers the one-time migration first.
     static var folderName: String {
+        // Test hosts get their own folder so tests never create files in (or block the
+        // one-time migration into) the real Meo data folder.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return self.xctestFolderName
+        }
         _ = self.migrationResult
         return self.folderName(bundleIdentifier: Bundle.main.bundleIdentifier)
     }
+
+    static let xctestFolderName = "FluidVoiceMeo/XCTestApp"
 
     private static let migrationResult: Bool = {
         // Test hosts must not copy the developer's real data.
