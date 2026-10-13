@@ -65,6 +65,7 @@ final nonisolated class LLMClient: @unchecked Sendable {
 
     /// Default timeout for LLM requests (30 seconds)
     static let defaultTimeoutSeconds: TimeInterval = 30
+    static let localEndpointTimeoutSeconds: TimeInterval = 600
 
     /// URLSession configured with appropriate timeouts
     private let session: URLSession
@@ -181,7 +182,14 @@ final nonisolated class LLMClient: @unchecked Sendable {
     /// Make an LLM API call with the given configuration.
     /// Supports both streaming and non-streaming modes.
     /// Handles thinking token extraction, tool call parsing, and retries.
-    @concurrent func call(_ config: Config) async throws -> Response {
+    @concurrent func call(_ requestedConfig: Config) async throws -> Response {
+        var config = requestedConfig
+        // A local model may have to be loaded from disk before it answers (a 27B model takes
+        // well over 30 s). Cancelling and retrying at 30 s restarts that load forever, so local
+        // endpoints get a long default unless the caller chose a limit.
+        if config.timeoutSeconds == nil, ModelRepository.shared.isLocalEndpoint(config.baseURL) {
+            config.timeoutSeconds = Self.localEndpointTimeoutSeconds
+        }
         self.benchmark(config, "call_enter")
         var request = try buildRequest(config)
         self.benchmark(config, "request_built bodyBytes=\(request.httpBody?.count ?? 0)")
@@ -542,7 +550,7 @@ final nonisolated class LLMClient: @unchecked Sendable {
     private func processResponsesStreaming(request: URLRequest, config: Config) async throws -> Response {
         DebugLogger.shared.debug("LLMClient: Starting Responses streaming request to \(request.url?.absoluteString ?? "unknown")", source: "LLMClient")
 
-        let (bytes, response) = try await self.session.bytes(for: request)
+        let (bytes, response) = try await self.session(for: config.timeoutSeconds).bytes(for: request)
         self.benchmark(config, "response_headers")
 
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
@@ -653,7 +661,7 @@ final nonisolated class LLMClient: @unchecked Sendable {
     private func processStreaming(request: URLRequest, config: Config) async throws -> Response {
         DebugLogger.shared.debug("LLMClient: Starting streaming request to \(request.url?.absoluteString ?? "unknown")", source: "LLMClient")
 
-        let (bytes, response) = try await self.session.bytes(for: request)
+        let (bytes, response) = try await self.session(for: config.timeoutSeconds).bytes(for: request)
         self.benchmark(config, "response_headers")
 
         // Check for HTTP errors
