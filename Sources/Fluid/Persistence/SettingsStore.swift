@@ -3322,6 +3322,13 @@ final class SettingsStore: ObservableObject {
         // Apply smart defaults for known model patterns
         let modelLower = model.lowercased()
 
+        // Local Ollama models: thinking models (qwen3.x, ...) otherwise spend minutes
+        // "reasoning" before a short cleanup. `reasoning_effort: none` is the switch
+        // Ollama's OpenAI endpoint honours. A saved custom config above still wins.
+        if provider.lowercased() == "ollama" {
+            return ModelReasoningConfig(parameterName: "reasoning_effort", parameterValue: "none", isEnabled: true)
+        }
+
         // OpenAI gpt-5.x models
         if modelLower.hasPrefix("gpt-5") || modelLower.contains("gpt-5.") {
             return .openAIGPT5
