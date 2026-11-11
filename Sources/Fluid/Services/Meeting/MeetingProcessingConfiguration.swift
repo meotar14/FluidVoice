@@ -23,9 +23,8 @@ nonisolated enum MeetingConfigFingerprintEncoding {
 nonisolated struct MeetingFinalProcessingConfiguration: Equatable, Sendable {
     static let defaultASRModel = "parakeet-tdt-v2"
     static let defaultLanguageCode = "en"
-    /// Mirrors `MeetingProcessingPipeline.pipelineVersion`; that class is `@MainActor`, so a
-    /// MainActor test guards this literal against drift instead of referencing it here.
-    static let defaultPipelineVersion = 13
+    /// One shared immutable version keeps frozen requests and saved attempts consistent.
+    static let defaultPipelineVersion = MeetingProcessingPipeline.pipelineVersion
 
     let asrModel: String
     let languageCode: String
@@ -38,6 +37,7 @@ nonisolated struct MeetingFinalProcessingConfiguration: Equatable, Sendable {
 
     init(
         asrModel: String? = nil,
+        preferredASRModel: SettingsStore.SpeechModel? = nil,
         languageCode: String = Self.defaultLanguageCode,
         vocabularyBoostingEnabled: Bool = false,
         pronunciationMatchingEnabled: Bool = false,
@@ -46,7 +46,7 @@ nonisolated struct MeetingFinalProcessingConfiguration: Equatable, Sendable {
         diarizationFingerprint: String = MeetingProcessingCheckpoint.currentDiarizationFingerprint,
         pipelineVersion: Int = Self.defaultPipelineVersion
     ) {
-        self.asrModel = asrModel ?? (languageCode == Self.defaultLanguageCode ? Self.defaultASRModel : "parakeet-tdt")
+        self.asrModel = asrModel ?? MeetingProviderOptions.preferredModel(for: languageCode, selected: preferredASRModel).rawValue
         self.languageCode = languageCode
         self.vocabularyBoostingEnabled = vocabularyBoostingEnabled
         self.pronunciationMatchingEnabled = pronunciationMatchingEnabled
@@ -69,6 +69,42 @@ nonisolated struct MeetingFinalProcessingConfiguration: Equatable, Sendable {
             ("diarizer", self.diarizationFingerprint),
             ("pipeline", String(self.pipelineVersion)),
         ])
+    }
+}
+
+/// Languages a finished meeting can be transcribed in again. Final meeting transcription uses the
+/// multilingual Parakeet model, so the choice is that model's language set, not the dictation model
+/// currently selected for live typing.
+enum MeetingRetranscriptionLanguage {
+    static func canonicalCode(_ raw: String) -> String? {
+        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard VoiceEngineLanguageCatalog.parakeetV3LanguageIDs.contains(code) else { return nil }
+        return code
+    }
+
+    static var choices: [VoiceEngineLanguage] {
+        VoiceEngineLanguageCatalog.allLanguages(availableModels: [.parakeetTDT])
+    }
+
+    static func displayName(for languageCode: String) -> String {
+        self.choices.first { $0.id == languageCode }?.displayName ?? languageCode
+    }
+
+    /// A same-language run replaces nothing and, if it fails, hides the transcript that is already there.
+    static func canRetranscribe(selection: String, currentLanguageCode: String) -> Bool {
+        guard let code = canonicalCode(selection) else { return false }
+        return code != currentLanguageCode
+    }
+
+    /// The language an empty meeting should try again. Use the latest attempt that recorded a
+    /// language, pending or failed. A later recovery attempt with no language must not hide that
+    /// request, and an older failure must not replace a newer one.
+    static func failedAttemptLanguage(for session: MeetingSession) -> String? {
+        guard session.transcriptSegments.isEmpty,
+              let language = session.processingAttempts.last(where: { $0.languageCode != nil })?.languageCode,
+              canRetranscribe(selection: language, currentLanguageCode: session.languageCode)
+        else { return nil }
+        return Self.canonicalCode(language)
     }
 }
 

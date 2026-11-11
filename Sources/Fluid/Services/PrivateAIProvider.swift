@@ -254,6 +254,9 @@ protocol PrivateAIIntegrationProviding: Sendable {
     func commitModelUpdate(_ token: PrivateAIModelUpdateToken) async
     func rollbackModelUpdate(_ token: PrivateAIModelUpdateToken) async
     func shouldHandleDictation(model: String) -> Bool
+    /// True when the model was trained to read the text before the cursor
+    /// and on screen, so dictation only captures them for that model.
+    func readsDictationContext(model: String) -> Bool
     func status(for runtime: PrivateAIIntegrationService.RuntimeConfiguration) async -> PrivateAIStatus
     func loadedModelState() async -> PrivateAIIntegrationService.LoadedModelState?
     func residencySnapshot() async throws -> MeetingResidentModel?
@@ -263,6 +266,8 @@ protocol PrivateAIIntegrationProviding: Sendable {
     func prewarmDictation() async
     func unloadCachedRuntime(reason: String) async
     func shutdownForTermination() async
+    /// Loads the Edit Mode model ahead of its first request.
+    func prewarmEdit() async
     nonisolated func enhanceDictation(
         _ inputText: String,
         runtime: PrivateAIIntegrationService.RuntimeConfiguration,
@@ -277,6 +282,9 @@ protocol PrivateAIIntegrationProviding: Sendable {
         streamHandler: PrivateAIStreamHandler?
     ) async throws -> PrivateAIIntegrationService.EnhancementResult
     func summarizeMeeting(_ transcript: String, style: String) async throws -> String
+    /// `instructions` replaces the built-in guidance for a custom summary; `thinking` lets the
+    /// model reason before it answers.
+    func summarizeMeeting(_ transcript: String, style: String, instructions: String, thinking: Bool) async throws -> String
     func rewrite(
         _ inputText: String,
         systemPrompt: String,
@@ -290,6 +298,11 @@ extension PrivateAIIntegrationProviding {
         throw PrivateAIUnavailableError()
     }
 
+    /// A provider that predates these arguments still summarizes the built-in types.
+    func summarizeMeeting(_ transcript: String, style: String, instructions _: String, thinking _: Bool) async throws -> String {
+        try await self.summarizeMeeting(transcript, style: style)
+    }
+
     func residencySnapshot() async throws -> MeetingResidentModel? {
         // An older private bridge must not silently lose a loaded model on restoration.
         if let loaded = await self.loadedModelState(), loaded.state == .ready {
@@ -299,6 +312,8 @@ extension PrivateAIIntegrationProviding {
     }
 
     func restoreResidency(_: MeetingResidentModel) async throws {}
+
+    func readsDictationContext(model _: String) -> Bool { false }
 
     func verifyModel(_ model: PrivateAIRegisteredModel) async throws -> PrivateAIStatus {
         try await self.loadModel(model)
@@ -337,6 +352,8 @@ extension PrivateAIIntegrationProviding {
     func shutdownForTermination() async {
         await self.unloadCachedRuntime(reason: "termination")
     }
+
+    func prewarmEdit() async {}
 
     nonisolated func enhanceDictation(
         _ inputText: String,
@@ -392,9 +409,14 @@ enum PrivateAIProviderFeature {
     }
 
     nonisolated static func verificationFingerprint(for modelID: String) -> String {
-        let backendPreference = UserDefaults.standard.string(forKey: SettingsStore.privateAIBackendPreferenceDefaultsKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        self.verificationFingerprint(
+            for: modelID,
+            backendPreference: UserDefaults.standard.string(forKey: SettingsStore.privateAIBackendPreferenceDefaultsKey)
+        )
+    }
+
+    nonisolated static func verificationFingerprint(for modelID: String, backendPreference: String?) -> String {
+        let backendPreference = backendPreference?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalizedBackendPreference: String
         if let backendPreference,
            !backendPreference.isEmpty,

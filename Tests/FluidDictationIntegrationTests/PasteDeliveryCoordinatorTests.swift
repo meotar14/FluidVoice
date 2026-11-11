@@ -5,6 +5,44 @@ import XCTest
 
 @MainActor
 final class PasteDeliveryCoordinatorTests: XCTestCase {
+    func testEachRecoveryFailureGetsANewIdentityEvenForIdenticalText() {
+        let state = NotchContentState.shared
+        defer { state.clearTextDeliveryFailure() }
+        state.recordTextDeliveryFailure(.noEditableTarget, transcript: "same transcript")
+        let firstID = state.textDeliveryFailureID
+        state.recordTextDeliveryFailure(.noEditableTarget, transcript: "same transcript")
+        XCTAssertNotEqual(state.textDeliveryFailureID, firstID)
+        XCTAssertEqual(state.textDeliveryFailureTranscript, "same transcript")
+        XCTAssertEqual(state.textDeliveryFailure, .noEditableTarget)
+        XCTAssertTrue(state.isTextDeliveryFailureVisible)
+    }
+
+    func testOldRecoveryDismissCannotClearANewerFailure() {
+        let state = NotchContentState.shared
+        defer { state.clearTextDeliveryFailure() }
+        state.recordTextDeliveryFailure(.noEditableTarget, transcript: "first transcript")
+        let firstID = state.textDeliveryFailureID
+        state.recordTextDeliveryFailure(.pasteNotLanded, transcript: "second transcript")
+        let secondID = state.textDeliveryFailureID
+        XCTAssertFalse(state.clearTextDeliveryFailure(ifPresentationID: firstID))
+        XCTAssertEqual(state.textDeliveryFailureID, secondID)
+        XCTAssertEqual(state.textDeliveryFailureTranscript, "second transcript")
+        XCTAssertEqual(state.textDeliveryFailure, .pasteNotLanded)
+        XCTAssertTrue(state.isTextDeliveryFailureVisible)
+        XCTAssertTrue(state.clearTextDeliveryFailure(ifPresentationID: secondID))
+        XCTAssertFalse(state.isTextDeliveryFailureVisible)
+        XCTAssertFalse(state.clearTextDeliveryFailure(ifPresentationID: secondID))
+        XCTAssertNil(state.textDeliveryFailure)
+    }
+
+    func testEmptyRecoveryTranscriptStillHasNoVisibleFailureCard() {
+        let state = NotchContentState.shared
+        defer { state.clearTextDeliveryFailure() }
+        state.recordTextDeliveryFailure(.emptyText, transcript: "")
+        XCTAssertFalse(state.isTextDeliveryFailureVisible)
+        XCTAssertFalse(state.clearTextDeliveryFailure(ifPresentationID: state.textDeliveryFailureID))
+    }
+
     func testCancelledFocusPreparationDoesNotCopyBackup() async {
         let pasteboard = FakePasteboardManager(text: "before")
         let poster = FakePasteCommandPoster()
@@ -94,13 +132,17 @@ final class PasteDeliveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(pasteboard.restoreCount, 1)
     }
 
-    func testPasteCheckAlertsDefaultOffAndRoundTripThroughBackup() {
+    func testPasteCheckAlertsDefaultOnAndPreserveExplicitOffThroughBackup() {
         let settings = SettingsStore.shared
         let original = settings.showPasteCheckAlerts
         defer { settings.showPasteCheckAlerts = original }
 
         UserDefaults.standard.removeObject(forKey: "ShowPasteCheckAlerts")
+        XCTAssertTrue(settings.showPasteCheckAlerts)
+
+        settings.showPasteCheckAlerts = false
         XCTAssertFalse(settings.showPasteCheckAlerts)
+        XCTAssertEqual(settings.makeBackupPayload().showPasteCheckAlerts, false)
 
         settings.showPasteCheckAlerts = true
         XCTAssertTrue(settings.showPasteCheckAlerts)
@@ -501,10 +543,9 @@ final class PasteDeliveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(state.textDeliveryFailureTranscript, "retained output")
     }
 
-    func testPasteNotLandedVerdictWaitsAtLeastOneAndAHalfSeconds() {
-        // A slow app that applies Cmd+V late must never draw a failure card.
-        XCTAssertGreaterThanOrEqual(PasteVerifier.totalDecisionDelay, 1.5)
-        XCTAssertEqual(PasteVerifier.finalCheckDelay, 1.0)
+    func testPasteNotLandedVerdictGivesLateAppsTwoSeconds() {
+        XCTAssertEqual(PasteVerifier.totalDecisionDelay, 2)
+        XCTAssertEqual(PasteVerifier.finalCheckDelay, 1.5)
     }
 
     func testAccessibilityMessagingTimeoutIsBounded() {

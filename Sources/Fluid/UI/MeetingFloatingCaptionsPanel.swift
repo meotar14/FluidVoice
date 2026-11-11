@@ -2,12 +2,15 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Borderless, non-activating panel that mirrors the live captions card while FluidVoice is buried
-/// under a meeting app. `canBecomeKey` stays false and `title` stays unset so MenuBarManager's
-/// main-window heuristics (level == .normal, styleMask.contains(.titled), canBecomeKey) never treat
-/// it as the app's main window — see MenuBarManager.isFluidMainWindow.
+/// Floating panels remain untitled so main-window navigation ignores them.
+/// Caption panels do not take keyboard focus; source confirmation explicitly opts in
+/// so Return and Escape work while the meeting app remains active.
 final class MeetingFloatingCaptionsPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    var allowsKeyboardFocus = false
+
+    override var canBecomeKey: Bool {
+        self.allowsKeyboardFocus
+    }
 }
 
 /// Swallows first-mouse so clicks and drags work while FluidVoice is inactive — this panel's
@@ -15,7 +18,9 @@ final class MeetingFloatingCaptionsPanel: NSPanel {
 final class MeetingFloatingHostingView: NSHostingView<AnyView> {
     var overlayHitPadding: MeetingOverlayPadding?
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let padding = self.overlayHitPadding {
@@ -37,7 +42,8 @@ enum MeetingFloatingPanelFactory {
         size: NSSize,
         resizable: Bool,
         content: AnyView,
-        overlayHitPadding: MeetingOverlayPadding? = nil
+        overlayHitPadding: MeetingOverlayPadding? = nil,
+        allowsKeyboardFocus: Bool = false
     ) -> MeetingFloatingCaptionsPanel {
         var styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         if resizable { styleMask.insert(.resizable) }
@@ -47,6 +53,7 @@ enum MeetingFloatingPanelFactory {
             backing: .buffered,
             defer: false
         )
+        panel.allowsKeyboardFocus = allowsKeyboardFocus
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -99,7 +106,9 @@ final class MeetingFloatingCaptionsController: ObservableObject {
 
     /// Opens the captions window, growing out of `sourceFrame` (the pill) when motion is allowed.
     func show(from sourceFrame: NSRect?) {
+        guard SettingsStore.shared.fluidMeetEnabled else { return }
         let coordinator = AppServices.shared.meetingSessionCoordinator
+        guard MeetingOverlayVisibility.isVisible(for: coordinator.state) else { return }
         let panel = self.panelOrCreate(coordinator: coordinator)
         self.subscribeIfNeeded(coordinator: coordinator)
 
@@ -120,6 +129,17 @@ final class MeetingFloatingCaptionsController: ObservableObject {
 
     func hide() {
         self.panel?.orderOut(nil)
+    }
+
+    func deactivate() {
+        self.hide()
+        self.stateSubscription?.cancel()
+        self.stateSubscription = nil
+        if let observer = self.screenParametersObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        self.screenParametersObserver = nil
+        self.panel = nil
     }
 
     private func panelOrCreate(coordinator: MeetingSessionCoordinator) -> MeetingFloatingCaptionsPanel {
@@ -252,16 +272,24 @@ struct MeetingFloatingCaptionsContent: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(nsImage: Self.fluidVoiceIcon)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 18, height: 18)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                .accessibilityHidden(true)
-            Text("FluidMeet")
-                .font(self.theme.typography.captionStrong)
-                .foregroundStyle(self.theme.palette.primaryText)
-            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                Image(nsImage: Self.fluidVoiceIcon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .accessibilityHidden(true)
+                Text("FluidMeet")
+                    .font(self.theme.typography.captionStrong)
+                    .foregroundStyle(self.theme.palette.primaryText)
+                Spacer(minLength: 8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
+            // Keep window dragging on the flexible header area, separate from its controls.
+            .gesture(WindowDragGesture())
+            .allowsWindowActivationEvents()
+
             Button {
                 self.stopRecording()
             } label: {

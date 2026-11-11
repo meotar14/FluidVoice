@@ -1,7 +1,7 @@
 import Foundation
 import TranscribeCpp
 
-/// TranscriptionProvider implementation using transcribe.cpp for Whisper GGUF models.
+/// TranscriptionProvider implementation using transcribe.cpp for Whisper and Qwen GGUF models.
 final class WhisperProvider: TranscriptionProvider {
     static let errorDomain = "WhisperProvider"
     static let invalidModelFileErrorCode = -3
@@ -219,7 +219,7 @@ final class WhisperProvider: TranscriptionProvider {
                     userInfo: [NSLocalizedDescriptionKey: "\(targetModel.displayName) requires a local GGUF at \(self.modelURL.path)."]
                 )
             }
-            DebugLogger.shared.info("WhisperProvider: Downloading Whisper GGUF model...", source: "WhisperProvider")
+            DebugLogger.shared.info("WhisperProvider: Downloading \(targetModel.displayName) GGUF model...", source: "WhisperProvider")
             progressHandler?(.preparingDownload)
             try await self.downloadModel { progress in
                 progressHandler?(.downloading(progress))
@@ -231,10 +231,12 @@ final class WhisperProvider: TranscriptionProvider {
             throw NSError(
                 domain: Self.errorDomain,
                 code: Self.invalidModelFileErrorCode,
-                userInfo: [NSLocalizedDescriptionKey: "Whisper model file is missing or corrupted. Please re-download the model."]
+                userInfo: [NSLocalizedDescriptionKey: "\(targetModel.displayName) model file is missing or corrupted. Please re-download the model."]
             )
         }
-        self.removeLegacyModelIfNeeded()
+        if targetModel.isWhisperModel {
+            self.removeLegacyModelIfNeeded()
+        }
 
         let requiredMemoryGB = targetModel.requiredMemoryGB
         let availableMemoryGB = Self.availableMemoryGB()
@@ -274,7 +276,7 @@ final class WhisperProvider: TranscriptionProvider {
         try Task.checkCancellation()
         self.installModel(loadedModel, session: loadedSession, modelName: currentModelName)
         DebugLogger.shared.info(
-            "WhisperProvider: Model ready (\(currentModelName), backend=\(loadedModel.backend), arch=\(loadedModel.arch))",
+            "WhisperProvider: Model ready (\(currentModelName), backend=\(loadedModel.backend), arch=\(loadedModel.arch), maxAudioMs=\(loadedModel.capabilities.maxAudioMs))",
             source: "WhisperProvider"
         )
     }
@@ -284,7 +286,7 @@ final class WhisperProvider: TranscriptionProvider {
             throw NSError(
                 domain: "WhisperProvider",
                 code: -5,
-                userInfo: [NSLocalizedDescriptionKey: "\(model.displayName) requires the Metal Whisper backend on Apple Silicon."]
+                userInfo: [NSLocalizedDescriptionKey: "\(model.displayName) requires the Metal transcription backend on Apple Silicon."]
             )
         }
 
@@ -338,7 +340,7 @@ final class WhisperProvider: TranscriptionProvider {
             throw NSError(
                 domain: "WhisperProvider",
                 code: -2,
-                userInfo: [NSLocalizedDescriptionKey: "Audio too short for Whisper transcription"]
+                userInfo: [NSLocalizedDescriptionKey: "Audio too short for \(self.selectedModel.displayName) transcription"]
             )
         }
 
@@ -346,17 +348,19 @@ final class WhisperProvider: TranscriptionProvider {
             throw NSError(
                 domain: Self.errorDomain,
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Whisper model not loaded"]
+                userInfo: [NSLocalizedDescriptionKey: "\(self.selectedModel.displayName) model not loaded"]
             )
         }
 
         let resolvedLanguageCode = languageCode
             ?? self.languageCodeOverride
-            ?? SettingsStore.shared.selectedWhisperLanguageCode
-            ?? self.selectedWhisperLanguage
         let transcript = try await session.run(
             samples,
-            options: Self.runOptions(languageCode: resolvedLanguageCode)
+            options: Self.runOptions(
+                languageCode: resolvedLanguageCode,
+                model: self.selectedModel,
+                whisperLanguageCode: SettingsStore.shared.selectedWhisperLanguageCode ?? self.selectedWhisperLanguage
+            )
         )
         let fullText = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let segments = transcript.segments.map { segment in
@@ -374,8 +378,15 @@ final class WhisperProvider: TranscriptionProvider {
         )
     }
 
-    static func runOptions(languageCode: String?) -> RunOptions {
-        RunOptions(timestamps: .segment, language: languageCode)
+    static func runOptions(
+        languageCode: String?,
+        model: SettingsStore.SpeechModel = .whisperBase,
+        whisperLanguageCode: String? = nil
+    ) -> RunOptions {
+        // Qwen3-ASR decodes text only and rejects timestamp requests.
+        let timestamps: TimestampKind = model == .qwen3Asr17B ? .none : .segment
+        let language = languageCode ?? (model.isWhisperModel ? whisperLanguageCode : nil)
+        return RunOptions(timestamps: timestamps, language: language)
     }
 
     func modelsExistOnDisk() -> Bool {
@@ -404,7 +415,7 @@ final class WhisperProvider: TranscriptionProvider {
             throw NSError(
                 domain: Self.errorDomain,
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Invalid Whisper model URL"]
+                userInfo: [NSLocalizedDescriptionKey: "Invalid \(self.selectedModel.displayName) model URL"]
             )
         }
 
@@ -431,7 +442,7 @@ final class WhisperProvider: TranscriptionProvider {
                     let message: String
                     switch error.code {
                     case NSURLErrorNotConnectedToInternet:
-                        message = "No internet connection. Please connect to the internet to download the Whisper model."
+                        message = "No internet connection. Please connect to the internet to download \(self.selectedModel.displayName)."
                     case NSURLErrorTimedOut:
                         message = "Download timed out. Please check your internet connection and try again."
                     case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost:

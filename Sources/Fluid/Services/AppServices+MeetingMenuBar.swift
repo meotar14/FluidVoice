@@ -3,11 +3,13 @@ import Foundation
 extension AppServices {
     /// Starts the same coordinator used by FluidMeet without posting a navigation request.
     func startMeetingRecordingFromMenuBar() async throws {
+        guard SettingsStore.shared.fluidMeetEnabled else { throw MeetingCoordinatorError.featureDisabled }
         let defaults = SettingsStore.shared.meetingRecordingDefaults
         let target = defaults.mode == .onlineCall ? self.meetingAutomaticTarget : nil
         let preferredInputUID = SettingsStore.shared.preferredInputDeviceUID
         let microphones = await MeetingCaptureSourceCatalog.microphoneSnapshot()
-        let applications = try await target == nil ? [] : MeetingCaptureSourceCatalog.availableApplications()
+        let needsApplications = defaults.mode == .onlineCall && (target != nil || (defaults.isConfigured && defaults.applicationBundleIdentifier != nil))
+        let applications = try await needsApplications ? MeetingCaptureSourceCatalog.availableApplications() : []
         try Task.checkCancellation()
         // Never capture a replacement app when detection changed during source discovery.
         if let target, target != self.meetingAutomaticTarget {
@@ -20,6 +22,7 @@ extension AppServices {
             applications: applications,
             preferredInputUID: preferredInputUID
         )
+        guard SettingsStore.shared.fluidMeetEnabled else { throw MeetingCoordinatorError.featureDisabled }
         _ = try await self.meetingSessionCoordinator.startRecording(configuration: configuration)
     }
 
@@ -43,17 +46,13 @@ extension AppServices {
             throw MeetingCaptureError.microphoneUnavailable
         }
         microphone.role = .unknown
-        var application: MeetingApplicationIdentity?
-        if defaults.mode == .onlineCall, let target {
-            guard var match = applications.first(where: {
-                $0.bundleIdentifier == target.bundleIdentifier && $0.processID == target.pid
-            }) else {
-                throw MeetingCaptureError.applicationUnavailable(target.bundleIdentifier)
-            }
-            match.windowID = target.windowID
-            application = match
-        }
-        let mode: MeetingCaptureMode = application == nil ? .inRoom : .onlineCall
+        let application = try MeetingRecordingSourceResolver.resolve(
+            mode: defaults.mode,
+            source: MeetingRecordingSource(defaults: defaults),
+            target: target,
+            applications: applications
+        )
+        let mode = defaults.mode
         return MeetingCaptureConfiguration(
             mode: mode,
             title: MeetingTranscriptionSetupDraft.defaultTitle(mode: mode, applicationDisplayName: application?.displayName),

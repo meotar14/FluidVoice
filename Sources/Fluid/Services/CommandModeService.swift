@@ -75,6 +75,14 @@ final class CommandModeService: ObservableObject {
             case user
             case assistant
             case tool
+
+            var appleRole: AppleIntelligenceTurn.Role {
+                switch self {
+                case .user: return .user
+                case .assistant: return .assistant
+                case .tool: return .tool
+                }
+            }
         }
 
         enum StepType: Equatable {
@@ -831,6 +839,20 @@ final class CommandModeService: ObservableObject {
             throw LLMError.invalidRequest(issue)
         }
 
+        if settings.effectiveCommandModeProviderID == AppleIntelligenceAvailability.providerID {
+            self.streamingText = ""
+            self.streamingThinkingText = ""
+            let history = self.conversationHistory.map {
+                (role: $0.role.appleRole, content: $0.content, call: $0.toolCall.map {
+                    AppleIntelligenceCall(id: $0.id, command: $0.command, workingDirectory: $0.workingDirectory, purpose: $0.purpose)
+                })
+            }
+            let reply = try await AppleIntelligenceCommandProvider.respond(to: AppleIntelligenceTurn.turns(history))
+            return LLMResponse(content: reply.content, thinking: nil, toolCall: reply.call.map {
+                LLMResponse.ToolCallData(id: $0.id, command: $0.command, workingDirectory: $0.workingDirectory, purpose: $0.purpose)
+            })
+        }
+
         let providerID = settings.effectiveCommandModeProviderID
         let model = settings.effectiveCommandModeSelectedModel
         let apiKey = settings.getAPIKey(for: providerID) ?? ""
@@ -980,7 +1002,7 @@ final class CommandModeService: ObservableObject {
 
         // Reasoning models (o1, o3, gpt-5) don't support temperature parameter at all
         let isReasoningModel = settings.isReasoningModel(model)
-        let isTemperatureUnsupported = settings.isTemperatureUnsupported(model)
+        let isTemperatureUnsupported = settings.isTemperatureUnsupported(model, baseURL: baseURL)
 
         // Get reasoning config for this model (e.g., reasoning_effort, enable_thinking)
         let reasoningConfig = SettingsStore.shared.getReasoningConfig(forModel: model, provider: providerID)

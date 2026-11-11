@@ -39,6 +39,13 @@ nonisolated enum MeetingAppRegistry {
         "com.microsoft.edgemac.app.",
     ]
 
+    /// A browser web app such as Google Meet's runs inside its browser, which is the process that
+    /// actually holds the microphone. Nil for anything that is not such a web app.
+    static func parentBrowser(ofWebApp bundleIdentifier: String) -> String? {
+        guard let prefix = self.pwaBundlePrefixes.first(where: { bundleIdentifier.hasPrefix($0) }) else { return nil }
+        return String(prefix.dropLast(".app.".count))
+    }
+
     static func tier(forBundleIdentifier bundleIdentifier: String) -> MeetingDetectionTier? {
         if self.nativeBundleIdentifiers.contains(bundleIdentifier) {
             return .nativeTier1
@@ -58,6 +65,74 @@ nonisolated enum MeetingAppRegistry {
 
     static func isBrowserApp(bundleIdentifier: String) -> Bool {
         self.tier(forBundleIdentifier: bundleIdentifier) == .browserTier2
+    }
+
+    // MARK: - Source picker order
+
+    /// Call apps people record by hand that detection does not cover. They only shape the order
+    /// of the source pickers; nothing here is detected or prompted for.
+    static let otherCallAppBundleIdentifiers: [String] = [
+        "com.apple.FaceTime",
+        "com.apple.MobileSMS",
+        "com.apple.iChat",
+        "com.tinyspeck.slackmacgap",
+        "com.hnc.Discord",
+        "net.whatsapp.WhatsApp",
+        "ru.keepcoder.Telegram",
+        "org.whispersystems.signal-desktop",
+        "com.skype.skype",
+    ]
+
+    private static let pickerCallAppOrder: [String] = [
+        "us.zoom.xos",
+        "com.microsoft.teams2",
+        "com.microsoft.teams",
+        "com.cisco.webexmeetingsapp",
+        "Cisco-Systems.Spark",
+    ]
+
+    private static let pickerBrowserOrder: [String] = [
+        "com.google.Chrome",
+        "com.apple.Safari",
+        "company.thebrowser.Browser",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "org.mozilla.firefox",
+        "com.duckduckgo.macos.browser",
+    ]
+
+    static var commonPickerBundleIdentifiers: [String] {
+        self.pickerBrowserOrder + self.pickerCallAppOrder + self.otherCallAppBundleIdentifiers
+    }
+
+    /// Browsers and meeting apps first, then web apps and personal call apps. This ranking
+    /// changes only manual source pickers; automatic detection keeps its separate registry.
+    static func pickerRank(forBundleIdentifier bundleIdentifier: String) -> Int? {
+        if let index = self.pickerBrowserOrder.firstIndex(of: bundleIdentifier) { return index }
+        let nativeOffset = self.pickerBrowserOrder.count
+        if let index = self.pickerCallAppOrder.firstIndex(of: bundleIdentifier) { return nativeOffset + index }
+        let webAppOffset = nativeOffset + self.pickerCallAppOrder.count
+        if self.pwaBundlePrefixes.contains(where: { bundleIdentifier.hasPrefix($0) }) { return webAppOffset }
+        if let index = self.otherCallAppBundleIdentifiers.firstIndex(of: bundleIdentifier) { return webAppOffset + 1 + index }
+        return nil
+    }
+
+    /// Splits a source list for a picker: the usual meeting sources first in a fixed order, then
+    /// everything else by name with background items (menu bar helpers, agents) at the very end.
+    static func pickerSections<Item>(
+        _ items: [Item],
+        bundleIdentifier: (Item) -> String,
+        name: (Item) -> String,
+        isBackgroundItem: (Item) -> Bool
+    ) -> (usual: [Item], others: [Item]) {
+        func byName(_ lhs: Item, _ rhs: Item) -> Bool {
+            name(lhs).localizedCaseInsensitiveCompare(name(rhs)) == .orderedAscending
+        }
+        let ranked = items.compactMap { item in self.pickerRank(forBundleIdentifier: bundleIdentifier(item)).map { (item, $0) } }
+        let usual = ranked.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : byName($0.0, $1.0) }.map(\.0)
+        let rest = items.filter { self.pickerRank(forBundleIdentifier: bundleIdentifier($0)) == nil }
+        let others = rest.filter { !isBackgroundItem($0) }.sorted(by: byName) + rest.filter(isBackgroundItem).sorted(by: byName)
+        return (usual, others)
     }
 
     private static let zoomMeetingTitles: Set<String> = [
@@ -106,9 +181,10 @@ nonisolated enum MeetingInCallURLMatcher {
         }
     }
 
-    /// `/xxx-yyyy-zzz` — a lowercase-letter room code, three groups separated by hyphens.
+    /// `/xxx-yyyy-zzz` or `/meet/xxx-yyyy-zzz` — the same lowercase-letter room code.
     private static func matchesGoogleMeetPath(_ path: String) -> Bool {
-        let segment = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var segment = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if segment.hasPrefix("meet/") { segment.removeFirst("meet/".count) }
         let parts = segment.split(separator: "-")
         guard parts.count == 3 else { return false }
         let lengths = parts.map(\.count)

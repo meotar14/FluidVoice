@@ -1,5 +1,6 @@
 import AppKit
 @testable import FluidVoice_Debug
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -59,6 +60,35 @@ final class SettingsBackupRoundTripTests: XCTestCase {
         }
     }
 
+    func testCustomAccentColorRoundTripsAndPresetClearsIt() throws {
+        try self.withSavedDefaults {
+            let settings = SettingsStore.shared
+            XCTAssertEqual(Color(hex: "#3AC8C6")?.hexString, "#3AC8C6")
+
+            settings.accentColorOption = .purple
+            settings.customAccentColorHex = "#FF2D55"
+            XCTAssertEqual(settings.accentColor.hexString, "#FF2D55")
+            let encoded = try JSONEncoder().encode(settings.makeBackupPayload())
+
+            settings.accentColorOption = .green
+            XCTAssertNil(settings.customAccentColorHex)
+            try settings.restore(
+                from: JSONDecoder().decode(SettingsBackupPayload.self, from: encoded),
+                promptProfiles: settings.dictationPromptProfiles,
+                appPromptBindings: []
+            )
+            XCTAssertEqual(settings.accentColorOption, .purple)
+            XCTAssertEqual(settings.customAccentColorHex, "#FF2D55")
+
+            settings.restore(
+                from: try self.payload(removing: ["customAccentColorHex"]),
+                promptProfiles: settings.dictationPromptProfiles,
+                appPromptBindings: []
+            )
+            XCTAssertNil(settings.customAccentColorHex)
+        }
+    }
+
     func testExplicitEmptyPromptConfigurationsClearPreviousMappings() throws {
         try self.withSavedDefaults {
             let settings = SettingsStore.shared
@@ -108,6 +138,76 @@ final class SettingsBackupRoundTripTests: XCTestCase {
         }
     }
 
+    func testLegacyLinkedEditUsesRestoredPromptProvider() throws {
+        try self.withSavedDefaults {
+            let settings = SettingsStore.shared
+            settings.selectedProviderID = "openai"
+            settings.rewriteModeLinkedToGlobal = true
+            settings.setDictationPromptSelection(.default, for: .primary)
+            settings.dictationPromptConfigurations = ["__default__": .init(providerID: "openai", modelName: "gpt-4o-mini")]
+            let payload = settings.makeBackupPayload()
+            settings.dictationPromptConfigurations = ["__default__": .init(providerID: "anthropic", modelName: "claude-haiku")]
+
+            settings.restore(from: payload, promptProfiles: [], appPromptBindings: [])
+
+            XCTAssertEqual(settings.rewriteModeSelectedProviderID, "openai")
+            XCTAssertFalse(settings.rewriteModeLinkedToGlobal)
+            XCTAssertEqual(settings.dictationPromptSelection(for: .primary), .default)
+            XCTAssertEqual(settings.selectedProviderID, payload.selectedProviderID)
+            XCTAssertEqual(settings.primaryDictationShortcuts, payload.primaryDictationShortcuts)
+        }
+    }
+
+    func testIndependentEditBackupKeepsItsOwnProvider() throws {
+        try self.withSavedDefaults {
+            let settings = SettingsStore.shared
+            settings.rewriteModeLinkedToGlobal = false
+            settings.rewriteModeSelectedProviderID = "anthropic"
+            settings.rewriteModeSelectedModel = "saved-edit-model"
+            let payload = settings.makeBackupPayload()
+            settings.rewriteModeSelectedProviderID = "openai"
+            settings.restore(from: payload, promptProfiles: [], appPromptBindings: [])
+            XCTAssertEqual(settings.rewriteModeSelectedProviderID, "anthropic")
+            XCTAssertEqual(settings.rewriteModeSelectedModel, "saved-edit-model")
+            XCTAssertFalse(settings.rewriteModeLinkedToGlobal)
+        }
+    }
+
+    func testDictionaryPromptDelayDefaultsAndRejectsUnknownStoredValues() throws {
+        try self.withSavedDefaults {
+            let defaults = UserDefaults.standard
+            let settings = SettingsStore.shared
+            defaults.removeObject(forKey: "AutomaticDictionaryPromptDelay")
+            XCTAssertEqual(settings.automaticDictionaryPromptDelay, .three)
+            for invalid in [-1, 0, 999, 4000] {
+                defaults.set(invalid, forKey: "AutomaticDictionaryPromptDelay")
+                XCTAssertEqual(settings.automaticDictionaryPromptDelay, .three)
+            }
+        }
+    }
+
+    func testDictionaryPromptDelayBackupRoundTripAndLegacyPreservation() throws {
+        try self.withSavedDefaults {
+            let settings = SettingsStore.shared
+            let enabled = settings.automaticDictionaryLearningEnabled
+            let frequency = settings.automaticDictionarySuggestionFrequency
+            for delay in SettingsStore.AutomaticDictionaryPromptDelay.allCases {
+                settings.automaticDictionaryPromptDelay = delay
+                let data = try JSONEncoder().encode(settings.makeBackupPayload())
+                let payload = try JSONDecoder().decode(SettingsBackupPayload.self, from: data)
+                settings.automaticDictionaryPromptDelay = .three
+                settings.restore(from: payload, promptProfiles: [], appPromptBindings: [])
+                XCTAssertEqual(settings.automaticDictionaryPromptDelay, delay)
+                XCTAssertEqual(settings.automaticDictionaryLearningEnabled, enabled)
+                XCTAssertEqual(settings.automaticDictionarySuggestionFrequency, frequency)
+            }
+            let legacy = try self.payload(removing: ["automaticDictionaryPromptDelay"])
+            settings.automaticDictionaryPromptDelay = .threeQuarters
+            settings.restore(from: legacy, promptProfiles: [], appPromptBindings: [])
+            XCTAssertEqual(settings.automaticDictionaryPromptDelay, .threeQuarters)
+        }
+    }
+
     private func payload(removing keys: [String]) throws -> SettingsBackupPayload {
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(SettingsStore.shared.makeBackupPayload())) as? [String: Any])
         for key in keys {
@@ -153,5 +253,33 @@ final class SettingsBackupRoundTripTests: XCTestCase {
             }
         }
         try body()
+    }
+}
+
+extension SettingsBackupRoundTripTests {
+    func testMeetingShortcutRestoreAssignedUnassignedAndLegacyBackups() throws {
+        try self.withSavedDefaults {
+            let settings = SettingsStore.shared
+            let assigned = HotkeyShortcut(keyCode: 46, modifierFlags: [.control, .option, .command])
+            let replacement = HotkeyShortcut(keyCode: 46, modifierFlags: [.command, .shift])
+            let primary = settings.primaryDictationShortcuts
+            let meetingDefaults = settings.meetingRecordingDefaults
+            settings.meetingRecordingHotkeyShortcut = assigned
+            let assignedPayload = try JSONDecoder().decode(SettingsBackupPayload.self, from: JSONEncoder().encode(settings.makeBackupPayload()))
+            settings.meetingRecordingHotkeyShortcut = nil
+            let unassignedPayload = try JSONDecoder().decode(SettingsBackupPayload.self, from: JSONEncoder().encode(settings.makeBackupPayload()))
+            let legacyPayload = try self.payload(removing: ["meetingRecordingHotkeyShortcut", "meetingRecordingShortcutEnabled"])
+
+            settings.meetingRecordingHotkeyShortcut = replacement
+            settings.restore(from: assignedPayload)
+            XCTAssertEqual(settings.meetingRecordingHotkeyShortcut, assigned)
+            settings.restore(from: unassignedPayload)
+            XCTAssertNil(settings.meetingRecordingHotkeyShortcut)
+            settings.meetingRecordingHotkeyShortcut = replacement
+            settings.restore(from: legacyPayload)
+            XCTAssertEqual(settings.meetingRecordingHotkeyShortcut, replacement)
+            XCTAssertEqual(settings.primaryDictationShortcuts, primary)
+            XCTAssertEqual(settings.meetingRecordingDefaults, meetingDefaults)
+        }
     }
 }

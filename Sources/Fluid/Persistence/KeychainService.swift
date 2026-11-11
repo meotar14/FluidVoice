@@ -79,6 +79,9 @@ enum KeychainServiceError: Error, LocalizedError {
 /// Keys are stored as generic passwords scoped to the running product's
 /// Keychain service (see `KeychainNamespace`).
 final class KeychainService {
+    // Explicitly nonisolated: on macOS 15.4+ the synthesized main-actor deinit can abort until the OS runtime has the fix (swiftlang/swift#88036).
+    nonisolated deinit {}
+
     static let shared = KeychainService(service: KeychainNamespace.service)
 
     private struct TestingBackend {

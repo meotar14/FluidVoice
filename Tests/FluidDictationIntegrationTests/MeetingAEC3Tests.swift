@@ -10,6 +10,70 @@ import XCTest
 final class MeetingAEC3Tests: XCTestCase {
     private let token = MeetingAECStreamToken(generation: 7, identity: 11)
 
+    func testFailedAECRecordsAndTranscribesEveryFollowingSampleWithoutRetrying() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aec-fallback-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try MeetingAudioChunkWriter(
+            track: Self.microphoneTrack(), sessionDirectory: directory, chunkDuration: 60, eventHandler: { _ in }
+        )
+        let gate = MeetingMicrophoneTranscriptGate(.unprotected)
+        let live = AECLiveRecorder()
+        let failures = AECTerminalRecorder()
+        let committer = MeetingAECOutputCommitter(
+            writer: writer,
+            transcriptGate: gate,
+            liveAudioHandler: { _, sample in live.append(sample) },
+            terminalFailure: { failures.append($0) }
+        )
+        let processor = AECFakeProcessor()
+        processor.failNext = true
+        let pipeline = MeetingAECPipeline(processor: processor, committer: committer)
+        for frame in 0..<25 {
+            if frame == 1 { processor.failNext = true }
+            let pts = CMTime(value: Int64(frame * 480), timescale: 48_000)
+            let render = try XCTUnwrap(MeetingAECPCMAdapter.synthesize(samples: [Float](repeating: 0.2, count: 480), presentationTime: pts))
+            let capture = try XCTUnwrap(MeetingAECPCMAdapter.synthesize(samples: [Float](repeating: 0.125, count: 480), presentationTime: pts))
+            pipeline.consumeRender(render, stream: self.token)
+            pipeline.consumeCapture(capture, stream: self.token)
+        }
+        await committer.waitForPendingCommits()
+        XCTAssertEqual(live.count, 25)
+        XCTAssertTrue(processor.failNext, "the failed route must not repeatedly restart AEC and withhold speech")
+        XCTAssertTrue(failures.values.isEmpty)
+        let current = await writer.snapshot()
+        XCTAssertEqual(current.captureEras?.last?.echoProtection, .unfiltered)
+        XCTAssertNil(current.captureEras?.last?.aecProvenance)
+        pipeline.stop(boundary: gate.invalidate())
+        await committer.waitForPendingCommits()
+        let stopped = await writer.stop()
+        XCTAssertFalse(gate.admitsTranscript(), "Stop must leave live delivery closed")
+        let chunk = try XCTUnwrap(stopped.chunks.first)
+        let audio = try AVAudioFile(forReading: chunk.fileURL(relativeTo: directory))
+        XCTAssertEqual(audio.length, 25 * 480)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.length)))
+        try audio.read(into: buffer)
+        let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+        XCTAssertTrue((0..<Int(buffer.frameLength)).allSatisfy { abs(channel[$0] - 0.125) < 0.000_001 })
+    }
+
+    func testFallbackCannotReopenAfterExternalInvalidation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aec-stale-fallback-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try MeetingAudioChunkWriter(
+            track: Self.microphoneTrack(), sessionDirectory: directory, chunkDuration: 60, eventHandler: { _ in }
+        )
+        let gate = MeetingMicrophoneTranscriptGate(.unprotected)
+        let live = AECLiveRecorder()
+        let committer = MeetingAECOutputCommitter(writer: writer, transcriptGate: gate, liveAudioHandler: { _, sample in live.append(sample) }, terminalFailure: { _ in })
+        let sample = try XCTUnwrap(MeetingAECPCMAdapter.synthesize(samples: [Float](repeating: 0.1, count: 480), presentationTime: .zero))
+        committer.commitUnfiltered(sample)
+        committer.invalidateForExternalBoundary(gate.invalidate())
+        await committer.waitForPendingCommits()
+        XCTAssertFalse(gate.admitsTranscript())
+        let track = await writer.stop()
+        XCTAssertEqual(track.captureEras?.last?.echoProtection, .unprotected)
+    }
+
     private func block(
         _ kind: MeetingAECInputKind,
         start: Int64,
@@ -174,13 +238,13 @@ final class MeetingAEC3Tests: XCTestCase {
         ), .ambiguous)
         XCTAssertEqual(MeetingAECOutputRouteClassifier.classify(
             first: external, second: external, revisionStayedStable: true
-        ), .ambiguous)
+        ), .supportedSpeaker)
         XCTAssertEqual(MeetingAECOutputRouteClassifier.classify(
             first: missing, second: missing, revisionStayedStable: true
         ), .ambiguous)
         XCTAssertEqual(MeetingAECOutputRouteClassifier.classify(
             first: bluetoothSpeaker, second: bluetoothSpeaker, revisionStayedStable: true
-        ), .ambiguous)
+        ), .supportedSpeaker)
         XCTAssertEqual(MeetingAECOutputRouteClassifier.classify(
             first: bluetoothHeadphones, second: bluetoothHeadphones, revisionStayedStable: true
         ), .physicallyClosed)
@@ -511,6 +575,57 @@ final class MeetingAEC3Tests: XCTestCase {
         XCTAssertThrowsError(try processor.process(render: [.nan] + [Float](repeating: 0, count: 479), capture: capture))
     }
 
+    func testQuietVoiceSurvivesLoudEchoWithoutCountingEchoAsSpeech() throws {
+        let rate = 48_000
+        let frames = 1200
+        let count = frames * 480
+        let echoDelay = 2346
+        var render = [Float](repeating: 0, count: count)
+        var voice = render
+        var capture = render
+        var output = render
+        var renderSeed: UInt32 = 0x12345678
+        var voiceSeed: UInt32 = 0x87654321
+        var filteredRender: Float = 0
+        var filteredVoice: Float = 0
+        for index in 0..<count {
+            renderSeed = renderSeed &* 1_664_525 &+ 1_013_904_223
+            let noise = Float(Int32(bitPattern: renderSeed)) / 2_147_483_648 * 0.22
+            filteredRender = 0.72 * filteredRender + 0.28 * noise
+            render[index] = filteredRender
+            if (900 * 480..<1100 * 480).contains(index) {
+                voiceSeed = voiceSeed &* 1_103_515_245 &+ 12_345
+                let breath = Float(Int32(bitPattern: voiceSeed)) / 2_147_483_648 * 0.04
+                filteredVoice = 0.82 * filteredVoice + 0.18 * breath
+                let t = Double(index) / Double(rate)
+                let phase = 2 * Double.pi * (170 * t + 4 * sin(2 * Double.pi * 1.3 * t))
+                let envelope = Float(0.4 + 0.6 * pow(sin(2 * Double.pi * 2.1 * t), 2))
+                let harmonics = Float(sin(phase) + 0.5 * sin(3 * phase) + 0.25 * sin(5 * phase))
+                voice[index] = envelope * (0.008 * harmonics + 0.2 * filteredVoice)
+            }
+            capture[index] = voice[index] + (index >= echoDelay ? 0.62 * render[index - echoDelay] : 0)
+        }
+        let processor = try MeetingAECProcessor()
+        for frame in 0..<frames {
+            let range = frame * 480..<(frame + 1) * 480
+            let result = try processor.process(render: Array(render[range]), capture: Array(capture[range]))
+            XCTAssertTrue(result.samples.allSatisfy { $0.isFinite && (-1...1).contains($0) })
+            output.replaceSubrange(range, with: result.samples)
+        }
+        func energy(_ samples: [Float], _ range: Range<Int>) -> Double {
+            range.reduce(0) { $0 + Double(samples[$1]) * Double(samples[$1]) }
+        }
+        let echoOnly = 700 * 480..<900 * 480
+        let echoReduction = 10 * log10(energy(capture, echoOnly) / energy(output, echoOnly))
+        XCTAssertGreaterThan(echoReduction, 20, "Video-only echo must remain suppressed")
+        // The pinned 48 kHz processor has a 433-sample filter-bank delay. Correlate
+        // against the independent known voice so residual echo cannot pass this test.
+        let speech = 900 * 480 + 4800..<1100 * 480 - 4800
+        let dot = speech.reduce(0.0) { $0 + Double(output[$1 + 433]) * Double(voice[$1]) }
+        let voiceGain = 20 * log10(abs(dot / energy(voice, speech)))
+        XCTAssertGreaterThan(voiceGain, -8, "Quiet local speech must survive overlapping playback")
+    }
+
     func testAECProvenanceIsBackwardCompatibleAndSoftwareProtectionAdmits() throws {
         XCTAssertTrue(MeetingMicrophoneEchoProtection.softwareEchoCancelled.admitsTranscript)
         let legacy = Data("""
@@ -568,7 +683,45 @@ final class MeetingAEC3Tests: XCTestCase {
         ))
     }
 
-    func testPipelinePromotesOnlyOnFrame201AndBridgeFailureDemotes() async throws {
+    func testFailureDuringWarmupStillReportsUnfilteredAudioOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aec-warmup-failure-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try MeetingAudioChunkWriter(
+            track: Self.microphoneTrack(), sessionDirectory: directory, chunkDuration: 60, eventHandler: { _ in }
+        )
+        let gate = MeetingMicrophoneTranscriptGate(.unprotected)
+        let live = AECLiveRecorder()
+        let protections = AECProtectionRecorder()
+        let committer = MeetingAECOutputCommitter(
+            writer: writer,
+            transcriptGate: gate,
+            liveAudioHandler: { _, sample in live.append(sample) },
+            protectionChanged: { protections.append($0) },
+            terminalFailure: { _ in }
+        )
+        let processor = AECFakeProcessor()
+        let pipeline = MeetingAECPipeline(processor: processor, committer: committer)
+        for frame in 0..<3 {
+            if frame == 1 { processor.failNext = true }
+            let pts = CMTime(value: CMTimeValue(frame * 480), timescale: 48_000)
+            try pipeline.consumeRender(XCTUnwrap(MeetingAECPCMAdapter.synthesize(
+                samples: [Float](repeating: 0.2, count: 480), presentationTime: pts
+            )), stream: self.token)
+            try pipeline.consumeCapture(XCTUnwrap(MeetingAECPCMAdapter.synthesize(
+                samples: [Float](repeating: 0.1, count: 480), presentationTime: pts
+            )), stream: self.token)
+            await committer.waitForPendingCommits()
+            _ = await writer.snapshot()
+            if frame == 0 { XCTAssertTrue(protections.values.isEmpty) }
+        }
+        XCTAssertEqual(protections.values, [.unfiltered], "a real failure after silent warm-up must still warn, once")
+        XCTAssertEqual(live.count, 3)
+        pipeline.stop(boundary: gate.invalidate())
+        await committer.waitForPendingCommits()
+        _ = await writer.stop()
+    }
+
+    func testPipelinePromotesOnlyOnFrame201AndBridgeFailureKeepsSpeech() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("fluid-aec3-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -581,10 +734,12 @@ final class MeetingAEC3Tests: XCTestCase {
         let gate = MeetingMicrophoneTranscriptGate(.unprotected)
         let live = AECLiveRecorder()
         let failures = AECTerminalRecorder()
+        let protections = AECProtectionRecorder()
         let committer = MeetingAECOutputCommitter(
             writer: writer,
             transcriptGate: gate,
             liveAudioHandler: { _, sample in live.append(sample) },
+            protectionChanged: { protections.append($0) },
             terminalFailure: { failure in failures.append(failure) }
         )
         let processor = AECFakeProcessor()
@@ -602,9 +757,13 @@ final class MeetingAEC3Tests: XCTestCase {
             pipeline.consumeCapture(capture, stream: self.token)
             if frame.isMultiple(of: 8) { _ = await writer.snapshot() }
         }
+        await committer.waitForPendingCommits()
         var track = await writer.snapshot()
-        XCTAssertEqual(track.captureEras?.last?.echoProtection, .unprotected)
-        XCTAssertEqual(live.count, 0)
+        XCTAssertEqual(track.captureEras?.last?.echoProtection, .unfiltered)
+        XCTAssertNil(track.captureEras?.last?.aecProvenance)
+        XCTAssertTrue(protections.values.isEmpty, "normal warm-up must not announce filtering failure")
+        XCTAssertEqual(live.count, 200, "warm-up must preserve every opening microphone frame")
+        XCTAssertEqual(try live.firstMean(token: self.token), 0.1, accuracy: 0.00_001)
 
         let promotionPTS = CMTime(value: 200 * 480, timescale: 48_000)
         try pipeline.consumeRender(XCTUnwrap(MeetingAECPCMAdapter.synthesize(
@@ -617,8 +776,9 @@ final class MeetingAEC3Tests: XCTestCase {
         track = await writer.snapshot()
         XCTAssertEqual(track.captureEras?.last?.echoProtection, .softwareEchoCancelled)
         XCTAssertEqual(track.captureEras?.last?.aecProvenance, MeetingAECConstants.provenance)
-        XCTAssertEqual(live.count, 1)
-        XCTAssertEqual(try live.firstMean(token: self.token), 0.35, accuracy: 0.00_001)
+        XCTAssertEqual(protections.values, [.softwareEchoCancelled])
+        XCTAssertEqual(live.count, 201)
+        XCTAssertEqual(try live.mean(at: 200, token: self.token), 0.35, accuracy: 0.00_001)
 
         processor.failNext = true
         let failurePTS = CMTime(value: 201 * 480, timescale: 48_000)
@@ -630,14 +790,15 @@ final class MeetingAEC3Tests: XCTestCase {
         )), stream: self.token)
         await committer.waitForPendingCommits()
         track = await writer.snapshot()
-        XCTAssertEqual(track.captureEras?.last?.echoProtection, .unprotected)
+        XCTAssertEqual(track.captureEras?.last?.echoProtection, .unfiltered)
         XCTAssertNil(track.captureEras?.last?.aecProvenance)
         XCTAssertEqual(
             track.captureEras?.map(\.startSeconds),
             [0, 2, 2.01],
             "the demotion era must be ordered after the protected era on the sample timeline"
         )
-        XCTAssertEqual(live.count, 1, "the bridge-failure raw frame must not reach live ASR")
+        XCTAssertEqual(live.count, 202, "the bridge-failure frame must reach live ASR with honest unfiltered provenance")
+        XCTAssertEqual(protections.values, [.softwareEchoCancelled, .unfiltered])
         XCTAssertTrue(failures.values.isEmpty)
 
         pipeline.stop(boundary: gate.invalidate())
@@ -740,6 +901,27 @@ final class MeetingAEC3Tests: XCTestCase {
         XCTAssertFalse(controller.armReadyCandidate())
     }
 
+    func testMissingAECInputTimesOutButActiveOrNewRouteDoesNot() throws {
+        for kind in [MeetingAECInputKind.render, .capture] {
+            var controller = MeetingAECActivationController()
+            let token = try XCTUnwrap(controller.reserveConstruction())
+            XCTAssertTrue(controller.commitCandidate(token))
+            XCTAssertTrue(controller.armReadyCandidate(now: 10))
+            XCTAssertFalse(controller.observeValidatedFormat(kind: kind, token: token))
+            XCTAssertFalse(controller.formatValidationTimedOut(now: 11.99))
+            XCTAssertTrue(controller.formatValidationTimedOut(now: 12))
+            controller.invalidate()
+            XCTAssertFalse(controller.formatValidationTimedOut(now: 20))
+            let next = try XCTUnwrap(controller.reserveConstruction())
+            XCTAssertTrue(controller.commitCandidate(next))
+            XCTAssertTrue(controller.armReadyCandidate(now: 20))
+            XCTAssertFalse(controller.formatValidationTimedOut(now: 20.01))
+            XCTAssertFalse(controller.observeValidatedFormat(kind: .render, token: next))
+            XCTAssertTrue(controller.observeValidatedFormat(kind: .capture, token: next))
+            XCTAssertFalse(controller.formatValidationTimedOut(now: 1000), "the startup deadline cannot reset an active AEC")
+        }
+    }
+
     /// Route/stream/lifecycle invalidation immediately before or after every startup step must
     /// drop the handshake to raw and reject the stale token's next transition.
     func testActivationControllerInvalidationBetweenEveryStartupStep() {
@@ -797,6 +979,68 @@ final class MeetingAEC3Tests: XCTestCase {
         XCTAssertNotEqual(fresh, epoch)
         XCTAssertTrue(gate.updateIfNotInvalidated(.acousticallyClosed, since: fresh))
         XCTAssertTrue(gate.admitsTranscript())
+    }
+
+    func testOldLiveSamplesStayRejectedAfterNewRouteReopensGate() throws {
+        let gate = MeetingMicrophoneTranscriptGate(.unfiltered)
+        let oldEpoch = gate.invalidationEpoch
+        let sample = try XCTUnwrap(MeetingAECPCMAdapter.synthesize(
+            samples: [Float](repeating: 0.1, count: 480), presentationTime: .zero
+        ))
+        XCTAssertTrue(gate.observeAndAdmit(sample, since: oldEpoch))
+        _ = gate.invalidate()
+        let newEpoch = gate.invalidationEpoch
+        XCTAssertTrue(gate.updateIfNotInvalidated(.acousticallyClosed, since: newEpoch))
+        XCTAssertFalse(gate.observeAndAdmit(sample, since: oldEpoch))
+        XCTAssertTrue(gate.observeAndAdmit(sample, since: newEpoch))
+    }
+
+    func testRapidFallbackPreservesQueuedFilteredAndRawLiveSamplesInOrder() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aec-rapid-fallback-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try MeetingAudioChunkWriter(
+            track: Self.microphoneTrack(), sessionDirectory: directory, chunkDuration: 60, eventHandler: { _ in }
+        )
+        let gate = MeetingMicrophoneTranscriptGate(.unprotected)
+        let live = AECLiveRecorder()
+        let failures = AECTerminalRecorder()
+        let committer = MeetingAECOutputCommitter(
+            writer: writer,
+            transcriptGate: gate,
+            liveAudioHandler: { _, sample in live.append(sample) },
+            terminalFailure: { failures.append($0) }
+        )
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let blocker = Task {
+            try await writer.updateTrackMetadata { _ in
+                entered.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        for index in 1...4 {
+            let sample = try XCTUnwrap(MeetingAECPCMAdapter.synthesize(
+                samples: [Float](repeating: 0.1, count: 480),
+                presentationTime: CMTime(value: Int64(index * 480), timescale: 48_000)
+            ))
+            if index <= 2 {
+                committer.commitProcessed(sample, mayPromote: true)
+            } else {
+                committer.commitUnfiltered(sample)
+            }
+        }
+        XCTAssertEqual(live.count, 0, "live audio waits for its provenance to be saved")
+        release.signal()
+        try await blocker.value
+        await committer.waitForPendingCommits()
+        XCTAssertEqual(live.presentationValues, [480, 960, 1440, 1920])
+        XCTAssertTrue(failures.values.isEmpty)
+        XCTAssertTrue(gate.admitsTranscript())
+        let track = await writer.stop()
+        XCTAssertEqual(track.captureEras?.last?.echoProtection, .unfiltered)
+        XCTAssertNil(track.captureEras?.last?.aecProvenance)
     }
 
     func testFlushPreservesAlreadyProcessedPairsAndEmitsRawTailWithExactPTS() {
@@ -1070,7 +1314,7 @@ final class MeetingAEC3Tests: XCTestCase {
 
         try committer.commitProcessed(sample(1440), mayPromote: false)
         _ = await writer.snapshot()
-        XCTAssertEqual(recorder.presentationValues, [480, 1440])
+        XCTAssertEqual(recorder.presentationValues, [480, 960, 1440])
         _ = await writer.stop()
     }
 
@@ -1277,20 +1521,35 @@ private final nonisolated class AECFakeProcessor: MeetingAECProcessing, @uncheck
     }
 }
 
+private final nonisolated class AECProtectionRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [MeetingMicrophoneEchoProtection] = []
+    var values: [MeetingMicrophoneEchoProtection] { self.lock.withLock { self.storage } }
+    func append(_ value: MeetingMicrophoneEchoProtection) { self.lock.withLock { self.storage.append(value) } }
+}
+
 private final nonisolated class AECLiveRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [CMSampleBuffer] = []
 
     var count: Int { self.lock.withLock { self.samples.count } }
 
+    var presentationValues: [CMTimeValue] {
+        self.lock.withLock { self.samples.map { CMSampleBufferGetPresentationTimeStamp($0).value } }
+    }
+
     func append(_ sample: CMSampleBuffer) {
         self.lock.withLock { self.samples.append(sample) }
     }
 
     func firstMean(token: MeetingAECStreamToken) throws -> Float {
+        try self.mean(at: 0, token: token)
+    }
+
+    func mean(at index: Int, token: MeetingAECStreamToken) throws -> Float {
         let sample = try self.lock.withLock { () throws -> CMSampleBuffer in
-            guard let first = self.samples.first else { throw MeetingAECFailure.invalidSampleBuffer }
-            return first
+            guard self.samples.indices.contains(index) else { throw MeetingAECFailure.invalidSampleBuffer }
+            return self.samples[index]
         }
         let block = try MeetingAECPCMAdapter.extract(sample, kind: .capture, stream: token).get()
         return block.samples.reduce(0, +) / Float(block.samples.count)

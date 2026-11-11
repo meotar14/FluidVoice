@@ -29,6 +29,18 @@ actor PrivateAIIntegrationService {
         let bundleID: String
         let windowTitle: String
         let appVersion: String?
+        /// Raw text for models trained to read it; others ignore both.
+        var textBeforeCursor: String? = nil
+        // Absence means no screen context was read.
+        // swiftlint:disable:next discouraged_optional_collection
+        var screenText: [String]? = nil
+        /// The text an Edit Mode instruction applies to, when any was selected.
+        var selectedText: String? = nil
+        // The front window, for Edit Mode models that read it.
+        // swiftlint:disable:next discouraged_optional_collection
+        var windowLines: [EditModeWindowLine]? = nil
+        /// Signs what Edit Mode writes.
+        var userDisplayName: String? = nil
     }
 
     struct EnhancementResult: Sendable, Equatable {
@@ -67,12 +79,17 @@ actor PrivateAIIntegrationService {
     #endif
 
     /// Called only inside the meeting residency scope, after other models are suspended.
-    static func summarizeMeeting(_ transcript: String, style: String) async throws -> String {
+    static func summarizeMeeting(
+        _ transcript: String,
+        style: String,
+        instructions: String = "",
+        thinking: Bool = true
+    ) async throws -> String {
         guard await MeetingModelResidencyCoordinator.shared.phase == .summary else {
             throw MeetingModelResidencyError.staleGrant
         }
         do {
-            let output = try await provider.summarizeMeeting(transcript, style: style)
+            let output = try await provider.summarizeMeeting(transcript, style: style, instructions: instructions, thinking: thinking)
             await Task { await self.provider.unloadCachedRuntime(reason: "meeting summary complete") }.value
             return output
         } catch {
@@ -107,6 +124,11 @@ actor PrivateAIIntegrationService {
         provider.modelDirectoryURL
     }
 
+    /// The local model Edit Mode runs on. Dictation's model choice never changes it.
+    nonisolated static var editModel: PrivateAIRegisteredModel? {
+        PrivateAIModelRegistry.modelIDs(for: .edit).first.flatMap { PrivateAIModelRegistry.model(id: $0) }
+    }
+
     nonisolated static func expectedLocalModelURL(for model: PrivateAIRegisteredModel) -> URL {
         self.provider.expectedLocalModelURL(for: model)
     }
@@ -121,7 +143,10 @@ actor PrivateAIIntegrationService {
     private nonisolated(unsafe) static var installedModelCache: [String: (installed: Bool, checkedAt: TimeInterval)] = [:]
     private nonisolated static let installedModelCacheLifetime: TimeInterval = 2
 
-    nonisolated static func isModelInstalled(_ model: PrivateAIRegisteredModel) -> Bool {
+    nonisolated static func isModelInstalled(_ model: PrivateAIRegisteredModel, useCache: Bool = true) -> Bool {
+        // Event-driven presentation refreshes must see removals even when an
+        // older, concurrent check populated the short-lived runtime cache.
+        if !useCache { return self.provider.isModelInstalled(model) }
         let now = ProcessInfo.processInfo.systemUptime
         self.installedModelCacheLock.lock()
         let cached = self.installedModelCache[model.id]
@@ -137,10 +162,13 @@ actor PrivateAIIntegrationService {
         return installed
     }
 
+    nonisolated static let installedModelsDidChangeNotification = Notification.Name("PrivateAIInstalledModelsDidChange")
+
     nonisolated static func invalidateInstalledModelCache() {
         self.installedModelCacheLock.lock()
         self.installedModelCache.removeAll()
         self.installedModelCacheLock.unlock()
+        NotificationCenter.default.post(name: self.installedModelsDidChangeNotification, object: nil)
     }
 
     nonisolated static func canRemoveInstalledModel(_ model: PrivateAIRegisteredModel) -> Bool {
@@ -247,12 +275,14 @@ actor PrivateAIIntegrationService {
     @MainActor private static var updateAdmissions: [UUID: UUID] = [:]
 
     nonisolated static func commitModelUpdate(_ token: PrivateAIModelUpdateToken) async {
+        defer { self.invalidateInstalledModelCache() }
         guard let admission = await MainActor.run(body: { Self.updateAdmissions.removeValue(forKey: token.id) }) else { return }
         await self.provider.commitModelUpdate(token)
         await MeetingModelResidencyCoordinator.shared.endOperation(admission)
     }
 
     nonisolated static func rollbackModelUpdate(_ token: PrivateAIModelUpdateToken) async {
+        defer { self.invalidateInstalledModelCache() }
         guard let admission = await MainActor.run(body: { Self.updateAdmissions.removeValue(forKey: token.id) }) else { return }
         await self.provider.rollbackModelUpdate(token)
         await MeetingModelResidencyCoordinator.shared.endOperation(admission)
@@ -264,6 +294,10 @@ actor PrivateAIIntegrationService {
 
     nonisolated static func shouldHandleDictation(model: String) -> Bool {
         self.provider.shouldHandleDictation(model: model)
+    }
+
+    nonisolated static func readsDictationContext(model: String) -> Bool {
+        self.provider.readsDictationContext(model: model)
     }
 
     func status(for runtime: RuntimeConfiguration) async -> PrivateAIStatus {
@@ -359,6 +393,11 @@ actor PrivateAIIntegrationService {
         _ = try? await Self.modelActivity { await Self.provider.prewarmDictation() }
     }
 
+    func prewarmEdit() async {
+        guard !Task.isCancelled, let model = Self.editModel else { return }
+        _ = try? await Self.modelActivity(modelID: model.id) { await Self.provider.prewarmEdit() }
+    }
+
     func unloadCachedRuntime(reason: String = "manual") async {
         let token: UUID
         do {
@@ -431,7 +470,7 @@ actor PrivateAIIntegrationService {
         runtime: RuntimeConfiguration,
         context: AppContext
     ) async throws -> EnhancementResult {
-        try await Self.modelActivity {
+        try await Self.modelActivity(modelID: runtime.model) {
             try await Self.provider.rewrite(
                 inputText,
                 systemPrompt: systemPrompt,

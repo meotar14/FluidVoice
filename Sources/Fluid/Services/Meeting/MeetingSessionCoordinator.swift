@@ -111,6 +111,8 @@ final class MeetingSessionCoordinator: ObservableObject {
     @Published private(set) var latestCompletedSession: MeetingSession?
     @Published private(set) var trackHealth: [MeetingAudioTrackKind: MeetingTrackHealth] = [:]
     @Published private(set) var liveTranscript: MeetingLiveTranscriptSnapshot = .empty
+    /// When live captions last heard words in the current recording. Nil without live captions.
+    private(set) var lastLiveSpeechAt: Date?
 
     /// Sustained application-audio silence, in seconds, before the silence watchdog degrades the session.
     private static let silenceWatchdogThresholdSeconds: TimeInterval = 90
@@ -171,10 +173,7 @@ final class MeetingSessionCoordinator: ObservableObject {
         case rename(speakerID: SessionSpeakerID, previousName: String)
         case reassign(
             segmentID: MeetingTranscriptSegmentID,
-            previousSpeakerID: SessionSpeakerID?,
-            previousOverlap: MeetingTranscriptOverlap,
-            previousAttributionState: MeetingTranscriptAttributionState?,
-            previousRevision: Int
+            previousSegments: [(index: Int, segment: MeetingTranscriptSegment)]
         )
         case nameUnknown(
             segmentID: MeetingTranscriptSegmentID,
@@ -189,6 +188,10 @@ final class MeetingSessionCoordinator: ObservableObject {
             movedSegments: [(id: MeetingTranscriptSegmentID, previousRevision: Int)]
         )
         case renameBatch([(speakerID: SessionSpeakerID, previousName: String)])
+        case speakerEdits(
+            previousSpeakers: [MeetingSessionSpeaker],
+            movedSegments: [(id: MeetingTranscriptSegmentID, speakerID: SessionSpeakerID?, revision: Int)]
+        )
     }
 
     private var correctionUndoStacks: [MeetingSessionID: [TranscriptCorrection]] = [:]
@@ -346,6 +349,7 @@ final class MeetingSessionCoordinator: ObservableObject {
         passiveOffer: MeetingSession?,
         resolvingSourceID: MeetingSessionID?
     ) async throws -> MeetingSession {
+        guard SettingsStore.shared.fluidMeetEnabled else { throw MeetingCoordinatorError.featureDisabled }
         guard self.startReservation == nil else { throw MeetingCoordinatorError.recordingAlreadyActive }
         guard !self.hasBlockingActivityTask,
               self.canBeginNewRecording, !self.isDeleting
@@ -388,8 +392,10 @@ final class MeetingSessionCoordinator: ObservableObject {
         // open indefinitely; reserving meeting audio first would unnecessarily block dictation.
         try await self.validateRecordingModels()
         try Task.checkCancellation()
+        guard SettingsStore.shared.fluidMeetEnabled else { throw MeetingCoordinatorError.featureDisabled }
         try await self.capture.preflightPermissions()
         try Task.checkCancellation()
+        guard SettingsStore.shared.fluidMeetEnabled else { throw MeetingCoordinatorError.featureDisabled }
         guard self.startReservation == reservation,
               self.activeSession?.id == passiveOffer?.id,
               !self.hasBlockingActivityTaskExceptStart,
@@ -404,6 +410,7 @@ final class MeetingSessionCoordinator: ObservableObject {
         let lease = try await self.audioArbiter.acquireMeetingCapture()
         do {
             try Task.checkCancellation()
+            guard SettingsStore.shared.fluidMeetEnabled else { throw MeetingCoordinatorError.featureDisabled }
             guard self.startReservation == reservation,
                   self.activeSession?.id == passiveOffer?.id,
                   !self.hasBlockingActivityTaskExceptStart,
@@ -447,6 +454,7 @@ final class MeetingSessionCoordinator: ObservableObject {
                           self.liveTranscriptionCoordinator != nil,
                           self.liveTranscript.accepts(snapshot, generation: generation, activeGeneration: self.captureGeneration)
                     else { return }
+                    if snapshot.hasNewWords(since: self.liveTranscript) { self.lastLiveSpeechAt = Date() }
                     self.liveTranscript = snapshot
                 }
             }
@@ -454,6 +462,7 @@ final class MeetingSessionCoordinator: ObservableObject {
         }
         self.liveTranscriptionCoordinator = liveTranscriptionCoordinator
         self.liveTranscript = .empty
+        self.lastLiveSpeechAt = nil
         liveTranscriptionCoordinator.start(mode: configuration.mode, languageCode: configuration.languageCode)
 
         do {
@@ -648,11 +657,11 @@ final class MeetingSessionCoordinator: ObservableObject {
     }
 
     @discardableResult
-    func retryProcessing(sessionID: MeetingSessionID) async throws -> MeetingSession {
+    func retryProcessing(sessionID: MeetingSessionID, languageCode: String? = nil) async throws -> MeetingSession {
         guard self.retryTask == nil else { throw MeetingCoordinatorError.activityInProgress }
         let task = Task { @MainActor [weak self] () throws -> MeetingSession in
             guard let self else { throw MeetingCoordinatorError.noActiveMeeting }
-            return try await self.performRetryProcessing(sessionID: sessionID)
+            return try await self.performRetryProcessing(sessionID: sessionID, languageCode: languageCode)
         }
         self.retryTask = task
         do {
@@ -665,7 +674,16 @@ final class MeetingSessionCoordinator: ObservableObject {
         }
     }
 
-    private func performRetryProcessing(sessionID: MeetingSessionID) async throws -> MeetingSession {
+    private func performRetryProcessing(sessionID: MeetingSessionID, languageCode: String?) async throws -> MeetingSession {
+        let requestedLanguage: String?
+        if let languageCode {
+            guard let code = MeetingRetranscriptionLanguage.canonicalCode(languageCode) else {
+                throw MeetingCoordinatorError.unsupportedRetranscriptionLanguage
+            }
+            requestedLanguage = code
+        } else {
+            requestedLanguage = nil
+        }
         await self.ensureRestored()
         guard self.stopTask == nil,
               self.interruptionTask == nil,
@@ -681,7 +699,17 @@ final class MeetingSessionCoordinator: ObservableObject {
             guard let session = self.activeSession, session.hasRetryableAudio else {
                 throw MeetingCoordinatorError.noRecoverableAudio
             }
-            return try await self.beginProcessingRetry(session)
+            let retainedLanguage = Self.retainedCompletedLanguage(for: session) ?? session.languageCode
+            let hadVisibleTranscript = Self.retainedCompletedLanguage(for: session) != nil
+            var prepared = session
+            prepared.languageCode = retainedLanguage
+            self.activeSession = prepared
+            return try await self.beginProcessingRetry(
+                prepared,
+                retainedLanguage: retainedLanguage,
+                hadVisibleTranscript: hadVisibleTranscript,
+                requestedLanguageCode: requestedLanguage ?? session.languageCode
+            )
         }
 
         if let offer = self.activeSession {
@@ -725,12 +753,60 @@ final class MeetingSessionCoordinator: ObservableObject {
             self.state = .idle
         }
 
-        self.activeSession = session
-        self.trackHealth = Dictionary(uniqueKeysWithValues: session.audioTracks.map { ($0.kind, $0.health) })
-        return try await self.beginProcessingRetry(session)
+        let retainedLanguage = Self.retainedCompletedLanguage(for: session) ?? session.languageCode
+        let hadVisibleTranscript = Self.retainedCompletedLanguage(for: session) != nil
+        var prepared = session
+        prepared.languageCode = retainedLanguage
+        self.activeSession = prepared
+        self.trackHealth = Dictionary(uniqueKeysWithValues: prepared.audioTracks.map { ($0.kind, $0.health) })
+        return try await self.beginProcessingRetry(
+            prepared,
+            retainedLanguage: retainedLanguage,
+            hadVisibleTranscript: hadVisibleTranscript,
+            requestedLanguageCode: requestedLanguage ?? session.languageCode
+        )
     }
 
-    private func beginProcessingRetry(_ inputSession: MeetingSession) async throws -> MeetingSession {
+    /// Puts back the transcript that was already stored. A failed language change must not leave
+    /// that transcript labeled with the language that did not finish, or hide it behind the failure screen.
+    private func restoreStoredTranscript(_ session: inout MeetingSession, from inputSession: MeetingSession) {
+        session.speakers = inputSession.speakers
+        session.transcriptSegments = inputSession.transcriptSegments
+        session.postProcessing = inputSession.postProcessing
+        session.transcriptCoverageGaps = inputSession.transcriptCoverageGaps
+        session.resultSidecarReference = inputSession.resultSidecarReference
+        session.transcriptIsComplete = inputSession.transcriptIsComplete
+        session.transcriptTimeDomain = inputSession.transcriptTimeDomain
+    }
+
+    /// Puts the pre-retry language back. Legacy meetings may have no attempt language at all, so the
+    /// session language from before this run is the one that still labels the stored transcript.
+    private func restoreRetainedLanguage(_ session: inout MeetingSession, retainedLanguage: String) {
+        guard retainedLanguage != session.languageCode else { return }
+        session.languageCode = retainedLanguage
+    }
+
+    private func publishRetryOutcome(_ session: MeetingSession, failure: MeetingSessionFailure?) {
+        self.operationGeneration = nil
+        if session.state == .completed {
+            self.activeSession = nil
+            self.latestCompletedSession = session
+            self.state = .completed(session.id)
+        } else if session.state == .interrupted {
+            self.activeSession = session
+            self.state = .interrupted(session.id)
+        } else if let failure {
+            self.activeSession = session
+            self.state = .failed(session.id, failure)
+        }
+    }
+
+    private func beginProcessingRetry(
+        _ inputSession: MeetingSession,
+        retainedLanguage: String,
+        hadVisibleTranscript: Bool,
+        requestedLanguageCode: String
+    ) async throws -> MeetingSession {
         var session = inputSession
         if self.activityLease == nil {
             self.activityLease = try await self.audioArbiter.acquireMeetingCapture()
@@ -743,15 +819,27 @@ final class MeetingSessionCoordinator: ObservableObject {
         let closedAt = Date()
         for index in session.processingAttempts.indices where session.processingAttempts[index].completedAt == nil {
             session.processingAttempts[index].completedAt = closedAt
+            session.processingAttempts[index].errorCode = session.processingAttempts[index].errorCode ?? "interrupted"
         }
-        session.processingAttempts.append(Self.pendingProcessingAttempt())
+        // Record the language on the new attempt before the first save. A language change
+        // otherwise leaves only the previous attempt's language, and persistence rejects the session.
+        var attempt = Self.pendingProcessingAttempt()
+        attempt.languageCode = requestedLanguageCode
+        attempt.retainedTranscriptLanguageCode = hadVisibleTranscript ? retainedLanguage : nil
+        session.processingAttempts.append(attempt)
         session.updatedAt = Date()
         self.activeSession = session
         try? await self.store.save(session)
         // Processing regenerates the transcript; only clear the undo stack once retry actually
         // proceeds so a lease/save failure above leaves the prior correction undoable.
         self.correctionUndoStacks[session.id] = nil
-        return try await self.process(session, generation: generation)
+        return try await self.process(
+            session,
+            generation: generation,
+            retainedLanguage: retainedLanguage,
+            hadVisibleTranscript: hadVisibleTranscript,
+            requestedLanguageCode: requestedLanguageCode
+        )
     }
 
     func deleteSession(id: MeetingSessionID) async throws {
@@ -869,7 +957,7 @@ final class MeetingSessionCoordinator: ObservableObject {
     private func resolveSession(_ id: MeetingSessionID) async throws -> MeetingSession {
         if let active = self.activeSession, active.id == id { return active }
         if let completed = self.latestCompletedSession, completed.id == id { return completed }
-        if let loaded = try await self.store.load(id: id) { return loaded }
+        if let loaded = try await self.store.loadTranscript(id: id) { return loaded }
         throw MeetingCoordinatorError.noActiveMeeting
     }
 
@@ -929,6 +1017,28 @@ final class MeetingSessionCoordinator: ObservableObject {
     }
 
     @discardableResult
+    func editSpeakers(sessionID: MeetingSessionID, edits: MeetingSpeakerEdits) async throws -> MeetingSession {
+        try await self.performCorrection(sessionID: sessionID) { session in
+            let merges = try edits.resolvedMerges()
+            let previousSpeakers = session.speakers
+            let movedSegments: [(id: MeetingTranscriptSegmentID, speakerID: SessionSpeakerID?, revision: Int)] = session.transcriptSegments.compactMap { segment in
+                guard let speakerID = segment.speakerID, merges[speakerID] != nil else { return nil }
+                return (id: segment.id, speakerID: segment.speakerID, revision: segment.revision)
+            }
+            for source in merges.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+                if let target = merges[source] { try session.mergeSpeakers(source, into: target) }
+            }
+            for (speakerID, name) in edits.names {
+                guard session.speakers.contains(where: { $0.id == speakerID && $0.mergedIntoSpeakerID == nil }) else { continue }
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                try session.renameSpeaker(id: speakerID, to: trimmed)
+            }
+            return .speakerEdits(previousSpeakers: previousSpeakers, movedSegments: movedSegments)
+        }
+    }
+
+    @discardableResult
     func reassignSegment(
         sessionID: MeetingSessionID,
         segmentID: MeetingTranscriptSegmentID,
@@ -938,17 +1048,16 @@ final class MeetingSessionCoordinator: ObservableObject {
             guard let segment = session.transcriptSegments.first(where: { $0.id == segmentID }) else {
                 throw MeetingDomainError.segmentNotFound
             }
-            let previousSpeakerID = segment.speakerID
-            let previousOverlap = segment.overlap
-            let previousAttributionState = segment.attributionState
-            let previousRevision = segment.revision
+            let before = session.transcriptSegments
             try session.reassignSegment(id: segmentID, to: speakerID)
+            let affectedIDs = segment.speakerID == nil
+                ? session.mergeTaggedSegmentWithNeighbors(id: segmentID)
+                : Set([segmentID])
             return .reassign(
                 segmentID: segmentID,
-                previousSpeakerID: previousSpeakerID,
-                previousOverlap: previousOverlap,
-                previousAttributionState: previousAttributionState,
-                previousRevision: previousRevision
+                previousSegments: before.enumerated().compactMap {
+                    affectedIDs.contains($0.element.id) ? (index: $0.offset, segment: $0.element) : nil
+                }
             )
         }
     }
@@ -1045,6 +1154,13 @@ final class MeetingSessionCoordinator: ObservableObject {
         guard !trimmed.isEmpty else { throw MeetingDomainError.emptyMeetingTitle }
         guard target.title != trimmed else { return target }
 
+        if let directory = try await self.store.existingSessionDirectory(for: sessionID) {
+            let snapshot = target
+            try await Task.detached(priority: .utility) {
+                try MeetingSummaryController.SavedSummary.migrateLegacySummaries(in: directory, for: snapshot)
+            }.value
+        }
+
         target.title = trimmed
         target.defaultTitleBase = nil
         target.updatedAt = Date()
@@ -1122,7 +1238,7 @@ final class MeetingSessionCoordinator: ObservableObject {
 
         let sessions: [MeetingSession]
         do {
-            sessions = try await self.store.loadAll()
+            sessions = try await self.store.loadHistory()
         } catch {
             DebugLogger.shared.warning(
                 "Retention sweep could not load sessions; leaving the current timer as-is: \(error)",
@@ -1227,18 +1343,12 @@ final class MeetingSessionCoordinator: ObservableObject {
             guard let index = session.speakers.firstIndex(where: { $0.id == speakerID }) else { return false }
             session.speakers[index].displayName = previousName
             return true
-        case let .reassign(
-            segmentID,
-            previousSpeakerID,
-            previousOverlap,
-            previousAttributionState,
-            previousRevision
-        ):
-            guard let index = session.transcriptSegments.firstIndex(where: { $0.id == segmentID }) else { return false }
-            session.transcriptSegments[index].speakerID = previousSpeakerID
-            session.transcriptSegments[index].overlap = previousOverlap
-            session.transcriptSegments[index].attributionState = previousAttributionState
-            session.transcriptSegments[index].revision = previousRevision
+        case let .reassign(segmentID, previousSegments):
+            guard session.transcriptSegments.contains(where: { $0.id == segmentID }) else { return false }
+            session.transcriptSegments.removeAll { $0.id == segmentID }
+            for original in previousSegments.sorted(by: { $0.index < $1.index }) {
+                session.transcriptSegments.insert(original.segment, at: min(original.index, session.transcriptSegments.count))
+            }
             return true
         case let .nameUnknown(
             segmentID,
@@ -1275,6 +1385,16 @@ final class MeetingSessionCoordinator: ObservableObject {
                 restored = true
             }
             return restored
+        case let .speakerEdits(previousSpeakers, movedSegments):
+            guard Set(session.speakers.map(\.id)) == Set(previousSpeakers.map(\.id)) else { return false }
+            let previous = Dictionary(uniqueKeysWithValues: movedSegments.map { ($0.id, $0) })
+            session.speakers = previousSpeakers
+            for index in session.transcriptSegments.indices {
+                guard let original = previous[session.transcriptSegments[index].id] else { continue }
+                session.transcriptSegments[index].speakerID = original.speakerID
+                session.transcriptSegments[index].revision = original.revision
+            }
+            return true
         }
     }
 
@@ -1329,6 +1449,16 @@ final class MeetingSessionCoordinator: ObservableObject {
 
         var viable: [MeetingSession] = []
         for session in recoverable {
+            if let restored = Self.restoringCompletedResult(session) {
+                do { try await self.store.save(restored) } catch {
+                    self.restoreTask = nil
+                    DebugLogger.shared.log("Failed to persist retained meeting result for \(session.id): \(error)")
+                }
+                if self.latestCompletedSession.map({ $0.startedAt < restored.startedAt }) ?? true {
+                    self.latestCompletedSession = restored
+                }
+                continue
+            }
             let expectedKinds: Set<MeetingAudioTrackKind> = session.mode == .onlineCall
                 ? [.applicationAudio, .microphone]
                 : [.microphone]
@@ -1367,7 +1497,10 @@ final class MeetingSessionCoordinator: ObservableObject {
                 DebugLogger.shared.log("Failed to persist non-viable recovery classification for \(session.id): \(error)")
             }
         }
-        guard !viable.isEmpty else { return }
+        guard !viable.isEmpty else {
+            if let completed = self.latestCompletedSession { self.state = .completed(completed.id) }
+            return
+        }
 
         guard let active = viable.sorted(by: { lhs, rhs in
             lhs.startedAt != rhs.startedAt
@@ -1460,7 +1593,9 @@ final class MeetingSessionCoordinator: ObservableObject {
         }
         await self.tearDownLiveTranscription()
 
-        session.state = .interrupted
+        let retainedResult = Self.restoringCompletedResult(session)
+        session = retainedResult ?? session
+        if retainedResult == nil { session.state = .interrupted }
         if !session.events.contains(where: { $0.kind == .appTermination }) {
             session.events.append(MeetingSessionEvent(
                 id: UUID(),
@@ -1469,10 +1604,12 @@ final class MeetingSessionCoordinator: ObservableObject {
                 trackID: nil,
                 detail: wasCapturing
                     ? "Capture stopped at app termination; transcription is pending."
+                    : retainedResult != nil
+                    ? "Retranscription paused at app termination; the previous transcript was kept."
                     : "Transcription paused at app termination and will resume next launch."
             ))
         }
-        if Self.shouldQueuePendingAttempt(for: session) {
+        if retainedResult == nil, Self.shouldQueuePendingAttempt(for: session) {
             session.processingAttempts.append(Self.pendingProcessingAttempt())
         }
         session.updatedAt = Date()
@@ -1489,8 +1626,14 @@ final class MeetingSessionCoordinator: ObservableObject {
         } catch {
             // Preserve today's behavior: reinstall as interrupted despite the save failure.
         }
-        self.activeSession = session
-        self.state = .interrupted(session.id)
+        if session.state == .completed {
+            self.activeSession = nil
+            self.latestCompletedSession = session
+            self.state = .completed(session.id)
+        } else {
+            self.activeSession = session
+            self.state = .interrupted(session.id)
+        }
         await self.releaseActivityLease()
     }
 
@@ -1546,14 +1689,25 @@ final class MeetingSessionCoordinator: ObservableObject {
         self.activeSession = session
         self.trackHealth = Dictionary(uniqueKeysWithValues: session.audioTracks.map { ($0.kind, $0.health) })
         try? await self.store.save(session)
-        let processed = try await self.process(session, generation: generation)
+        let processed = try await self.process(
+            session,
+            generation: generation,
+            retainedLanguage: session.languageCode,
+            hadVisibleTranscript: false
+        )
         #if DEBUG
         diagnosticsStopSucceeded = true
         #endif
         return processed
     }
 
-    private func process(_ inputSession: MeetingSession, generation: UUID) async throws -> MeetingSession {
+    private func process(
+        _ inputSession: MeetingSession,
+        generation: UUID,
+        retainedLanguage: String,
+        hadVisibleTranscript: Bool,
+        requestedLanguageCode: String? = nil
+    ) async throws -> MeetingSession {
         let diagnosticStarted = ContinuousClock.now
         var diagnosticStage = MeetingProcessingStage.pending
         var diagnosticOutcome = "failed"
@@ -1586,8 +1740,10 @@ final class MeetingSessionCoordinator: ObservableObject {
         var session = inputSession
         do {
             let sessionDirectory = try await self.store.sessionDirectory(for: session.id)
+            var processingSession = session
+            processingSession.languageCode = requestedLanguageCode ?? session.languageCode
             let result = try await self.processing.process(
-                session: session,
+                session: processingSession,
                 sessionDirectory: sessionDirectory
             ) { [weak self] stage in
                 guard self?.operationGeneration == generation else { return }
@@ -1599,6 +1755,10 @@ final class MeetingSessionCoordinator: ObservableObject {
             else {
                 throw CancellationError()
             }
+            session.languageCode = processingSession.languageCode
+            var completedAttempt = result.attempt
+            if requestedLanguageCode != nil { completedAttempt.languageCode = processingSession.languageCode }
+            completedAttempt.retainedTranscriptLanguageCode = nil
             session.speakers = result.speakers
             session.transcriptSegments = result.segments
             session.postProcessing = result.postProcessing
@@ -1617,9 +1777,9 @@ final class MeetingSessionCoordinator: ObservableObject {
                 $0.completedAt == nil && $0.id != result.attempt.id
             }
             if let index = session.processingAttempts.lastIndex(where: { $0.id == result.attempt.id }) {
-                session.processingAttempts[index] = result.attempt
+                session.processingAttempts[index] = completedAttempt
             } else {
-                session.processingAttempts.append(result.attempt)
+                session.processingAttempts.append(completedAttempt)
             }
             if !result.skippedChunkIDs.isEmpty {
                 session.events.append(MeetingSessionEvent(
@@ -1703,20 +1863,17 @@ final class MeetingSessionCoordinator: ObservableObject {
                 throw error
             }
             if error is CancellationError {
-                session.speakers = inputSession.speakers
-                session.transcriptSegments = inputSession.transcriptSegments
-                session.postProcessing = inputSession.postProcessing
-                session.transcriptCoverageGaps = inputSession.transcriptCoverageGaps
-                session.resultSidecarReference = inputSession.resultSidecarReference
-                session.transcriptIsComplete = inputSession.transcriptIsComplete
-                session.transcriptTimeDomain = inputSession.transcriptTimeDomain
-                session.state = .interrupted
+                self.restoreStoredTranscript(&session, from: inputSession)
+                if requestedLanguageCode != nil, let lastIndex = session.processingAttempts.indices.last {
+                    session.processingAttempts[lastIndex].errorCode = "cancelled"
+                    session.processingAttempts[lastIndex].completedAt = Date()
+                }
+                self.restoreRetainedLanguage(&session, retainedLanguage: retainedLanguage)
+                session.state = hadVisibleTranscript ? .completed : .interrupted
                 session.updatedAt = Date()
                 await self.flushQueuedPersistence()
                 try? await self.store.save(session)
-                self.activeSession = session
-                self.state = .interrupted(session.id)
-                self.operationGeneration = nil
+                self.publishRetryOutcome(session, failure: nil)
                 await self.releaseActivityLease()
                 throw error
             }
@@ -1725,25 +1882,18 @@ final class MeetingSessionCoordinator: ObservableObject {
             // A failed completed-session save must not durably publish a sidecar or overwrite the
             // last saved transcript under `.failed`. The verified new sidecar remains unreferenced
             // for retry/journal reconciliation.
-            session.speakers = inputSession.speakers
-            session.transcriptSegments = inputSession.transcriptSegments
-            session.postProcessing = inputSession.postProcessing
-            session.transcriptCoverageGaps = inputSession.transcriptCoverageGaps
-            session.resultSidecarReference = inputSession.resultSidecarReference
-            session.transcriptIsComplete = inputSession.transcriptIsComplete
-            session.transcriptTimeDomain = inputSession.transcriptTimeDomain
+            self.restoreStoredTranscript(&session, from: inputSession)
             if let lastIndex = session.processingAttempts.indices.last {
                 session.processingAttempts[lastIndex].errorCode = failure.code
                 session.processingAttempts[lastIndex].completedAt = Date()
             }
             session.failures.append(failure)
-            session.state = .failed
+            self.restoreRetainedLanguage(&session, retainedLanguage: retainedLanguage)
+            session.state = hadVisibleTranscript ? .completed : .failed
             session.updatedAt = Date()
             await self.flushQueuedPersistence()
             try? await self.store.save(session)
-            self.activeSession = session
-            self.state = .failed(session.id, failure)
-            self.operationGeneration = nil
+            self.publishRetryOutcome(session, failure: hadVisibleTranscript ? nil : failure)
             await self.releaseActivityLease()
             throw error
         }
@@ -1763,7 +1913,23 @@ final class MeetingSessionCoordinator: ObservableObject {
 
     private func handleCaptureEvent(_ event: MeetingCaptureEvent, generation: UUID) {
         guard self.captureGeneration == generation, var session = self.activeSession else { return }
+        self.liveTranscriptionCoordinator?.recordComparisonCaptureEvent(event)
         switch event {
+        case let .audioComparisonProbeStarted(probe):
+            self.liveTranscriptionCoordinator?.attachComparisonProbe(probe)
+            return // Diagnostic-only: no recording, persistence, navigation or transcript writes.
+        case let .microphoneEchoProtectionChanged(protection):
+            let kind: MeetingInterruptionKind = protection == .unfiltered ? .echoFilteringUnavailable : .echoFilteringRestored
+            if session.events.last(where: { $0.kind == .echoFilteringUnavailable || $0.kind == .echoFilteringRestored })?.kind == kind {
+                return
+            }
+            session.events.append(MeetingSessionEvent(
+                id: UUID(),
+                occurredAt: Date(),
+                kind: kind,
+                trackID: nil,
+                detail: protection.transcriptWarning
+            ))
         case let .trackHealth(trackID, health):
             if health.status == .healthy {
                 self.startupWriterFailures.remove(trackID)
@@ -2165,7 +2331,35 @@ final class MeetingSessionCoordinator: ObservableObject {
     }
 }
 
+private extension MeetingSessionCoordinator {
+    nonisolated static func retainedCompletedLanguage(for session: MeetingSession) -> String? {
+        guard !session.transcriptSegments.isEmpty else { return nil }
+        if session.state == .completed { return session.languageCode }
+        if let completed = session.processingAttempts.last(where: {
+            $0.stage == .completed && $0.completedAt != nil && $0.errorCode == nil && $0.languageCode != nil
+        })?.languageCode { return completed }
+        return session.processingAttempts.reversed().compactMap(\.retainedTranscriptLanguageCode).first
+    }
+
+    nonisolated static func restoringCompletedResult(_ input: MeetingSession) -> MeetingSession? {
+        guard [.processing, .interrupted].contains(input.state),
+              let language = retainedCompletedLanguage(for: input)
+        else { return nil }
+        var session = input
+        session.languageCode = language
+        session.state = .completed
+        let now = Date()
+        for index in session.processingAttempts.indices where session.processingAttempts[index].completedAt == nil {
+            session.processingAttempts[index].completedAt = now
+            session.processingAttempts[index].errorCode = session.processingAttempts[index].errorCode ?? "interrupted"
+        }
+        session.updatedAt = now
+        return session
+    }
+}
+
 enum MeetingCoordinatorError: LocalizedError {
+    case featureDisabled
     case recordingAlreadyActive
     case noActiveMeeting
     case noRecoverableAudio
@@ -2173,9 +2367,12 @@ enum MeetingCoordinatorError: LocalizedError {
     case dictationActive
     case noCorrectionToUndo
     case maintenanceInProgress
+    case unsupportedRetranscriptionLanguage
 
     var errorDescription: String? {
         switch self {
+        case .featureDisabled:
+            return "Enable FluidMeet in Settings to record a meeting."
         case .recordingAlreadyActive:
             return "Another meeting recording is already active."
         case .noActiveMeeting:
@@ -2190,6 +2387,8 @@ enum MeetingCoordinatorError: LocalizedError {
             return "There is nothing to undo."
         case .maintenanceInProgress:
             return "FluidVoice is tidying up meeting storage. Try again in a moment."
+        case .unsupportedRetranscriptionLanguage:
+            return "Choose a language the meeting transcription model supports."
         }
     }
 }

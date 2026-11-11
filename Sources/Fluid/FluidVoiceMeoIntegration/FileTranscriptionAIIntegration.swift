@@ -180,7 +180,7 @@ enum FileTranscriptionAIIntegration {
             apiKey: route.apiKey,
             streaming: false,
             tools: [],
-            temperature: settings.isTemperatureUnsupported(route.model) ? nil : 0.2,
+            temperature: settings.isTemperatureUnsupported(route.model, baseURL: route.baseURL) ? nil : 0.2,
             extraParameters: extraParams
         )
         config.timeoutSeconds = self.timeoutSeconds(for: route)

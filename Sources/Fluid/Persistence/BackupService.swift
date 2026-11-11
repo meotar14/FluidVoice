@@ -42,6 +42,9 @@ struct SettingsBackupPayload: Codable, Equatable {
     let rewriteModeSelectedModel: String?
     let rewriteModeSelectedProviderID: String
     let rewriteModeLinkedToGlobal: Bool
+    // Optional so older backups preserve the user's current meeting shortcut.
+    let meetingRecordingHotkeyShortcut: HotkeyShortcut?
+    let meetingRecordingShortcutEnabled: Bool?
     let cancelRecordingHotkeyShortcut: HotkeyShortcut?
     // Optional so older backup files (which predate this setting) still decode.
     let pasteLastTranscriptionHotkeyShortcut: HotkeyShortcut?
@@ -50,6 +53,7 @@ struct SettingsBackupPayload: Codable, Equatable {
     let hideFromDockAndAppSwitcher: Bool
     let showMainWindowAtLoginLaunch: Bool?
     let accentColorOption: SettingsStore.AccentColorOption
+    var customAccentColorHex: String? = nil
     let transcriptionStartSound: SettingsStore.TranscriptionStartSound
     let transcriptionSoundVolume: Float
     // Independent Volume was removed, but the key is still written (always false) so backups
@@ -146,6 +150,7 @@ struct SettingsBackupPayload: Codable, Equatable {
     // A present empty map clears prompt overrides; an absent map preserves them.
     // swiftlint:disable:next discouraged_optional_collection
     var dictationPromptConfigurations: [String: SettingsStore.DictationPromptConfiguration]? = nil
+    var automaticDictionaryPromptDelay: SettingsStore.AutomaticDictionaryPromptDelay? = nil
 }
 
 struct AppBackupDocument: Codable, Equatable {

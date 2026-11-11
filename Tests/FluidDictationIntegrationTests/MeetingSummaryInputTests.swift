@@ -13,14 +13,60 @@ final class MeetingSummaryInputTests: XCTestCase {
         XCTAssertNil(original.postProcessing)
     }
 
+    /// A meeting is saved with whole-second dates. The summary text must not depend on the fractions
+    /// the app still holds right after recording, or a summary made then is hidden after a restart.
+    func testSummaryMadeRightAfterRecordingStillMatchesOnceTheMeetingIsReloaded() async throws {
+        var live = self.session(origin: 0, segmentStart: 0, segmentEnd: 1, gapStart: 2, gapEnd: 3)
+        live.startedAt = Date(timeIntervalSince1970: 1_700_000_000.7)
+        live.endedAt = Date(timeIntervalSince1970: 1_700_001_800.3) // 29 min 59.6 s as recorded
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MeetingSummaryInputTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MeetingSessionStore(rootDirectory: root)
+        try await store.create(live)
+        let loaded = try await store.load(id: live.id)
+        let reloaded = try XCTUnwrap(loaded)
+        XCTAssertNotEqual(reloaded.endedAt, live.endedAt, "The store keeps whole seconds; that is the difference under test")
+
+        XCTAssertEqual(MeetingSummaryInput.transcript(for: live), MeetingSummaryInput.transcript(for: reloaded))
+        XCTAssertEqual(
+            MeetingSummaryInput.fingerprint(MeetingSummaryInput.transcript(for: live)),
+            MeetingSummaryInput.fingerprint(MeetingSummaryInput.transcript(for: reloaded))
+        )
+        XCTAssertEqual(MeetingSummaryInput.contentFingerprint(for: live), MeetingSummaryInput.contentFingerprint(for: reloaded))
+    }
+
+    func testDurationLineIsUnchangedForMeetingsAlreadyOnWholeSeconds() {
+        var session = self.session(origin: 0, segmentStart: 0, segmentEnd: 1, gapStart: 2, gapEnd: 3)
+        session.startedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        for (seconds, minutes) in [(0.0, 0), (59, 0), (60, 1), (1799, 29), (1800, 30), (2640, 44)] {
+            session.endedAt = session.startedAt.addingTimeInterval(seconds)
+            XCTAssertTrue(MeetingSummaryInput.transcript(for: session).contains("Duration: \(minutes) minutes\n"), "\(seconds) s")
+        }
+        session.endedAt = nil
+        XCTAssertTrue(MeetingSummaryInput.transcript(for: session).contains("Duration: 0 minutes\n"))
+        session.endedAt = session.startedAt.addingTimeInterval(-30)
+        XCTAssertTrue(MeetingSummaryInput.transcript(for: session).contains("Duration: 0 minutes\n"), "A clock that went backwards still reads zero")
+    }
+
     func testChangedTextOrSpeakerInvalidatesSavedSummary() {
         var session = self.session(origin: 0, segmentStart: 0, segmentEnd: 1, gapStart: 2, gapEnd: 3)
-        let original = MeetingSummaryInput.fingerprint(MeetingSummaryInput.transcript(for: session))
+        let original = MeetingSummaryInput.contentFingerprint(for: session)
         session.transcriptSegments[0].text = "Corrected transcript"
-        let corrected = MeetingSummaryInput.fingerprint(MeetingSummaryInput.transcript(for: session))
+        let corrected = MeetingSummaryInput.contentFingerprint(for: session)
         XCTAssertNotEqual(original, corrected)
         session.speakers[0].displayName = "Maya"
-        XCTAssertNotEqual(corrected, MeetingSummaryInput.fingerprint(MeetingSummaryInput.transcript(for: session)))
+        XCTAssertNotEqual(corrected, MeetingSummaryInput.contentFingerprint(for: session))
+    }
+
+    func testRenamingKeepsContentFingerprintButUpdatesModelInput() {
+        var session = self.session(origin: 0, segmentStart: 0, segmentEnd: 1, gapStart: 2, gapEnd: 3)
+        let original = MeetingSummaryInput.contentFingerprint(for: session)
+        for title in ["Weekly Sync", "A title\nwith a second line", ""] {
+            session.title = title
+            session.updatedAt = session.updatedAt.addingTimeInterval(1)
+            XCTAssertEqual(MeetingSummaryInput.contentFingerprint(for: session), original)
+            XCTAssertTrue(MeetingSummaryInput.transcript(for: session).hasPrefix("Title: \(title)\n"))
+        }
     }
 
     @MainActor
@@ -193,6 +239,22 @@ final class MeetingSummaryActivityTests: XCTestCase {
         XCTAssertNoThrow(try activity.acquireExclusiveActivity(.dictation))
     }
 
+    func testRemoteSummaryLeavesDictationAndProcessingAvailable() async throws {
+        let gate = MeetingSummaryActivityCoordinator()
+        let activity = Activity()
+        try await gate.withRemoteSummary {
+            let processing = try XCTUnwrap(gate.beginProcessing(), "Dictation must be able to finish during a cloud summary")
+            gate.endProcessing(processing)
+            XCTAssertNoThrow(try activity.acquireExclusiveActivity(.dictation))
+            do {
+                try await gate.withRemoteSummary { XCTFail("Must not overlap") }
+                XCTFail("Second summary must fail")
+            } catch { XCTAssertTrue(error is MeetingModelResidencyError) }
+        }
+        XCTAssertEqual(activity.handoffs, 0)
+        try await gate.withRemoteSummary {}
+    }
+
     func testFailureDrainsHandbackBeforeReleasingAdmission() async {
         let gate = MeetingSummaryActivityCoordinator()
         let activity = Activity()
@@ -289,5 +351,22 @@ final class MeetingSummaryActivityTests: XCTestCase {
         XCTAssertEqual(activity.active, dictation)
         XCTAssertEqual(activity.handbacks, 0)
         XCTAssertNotNil(gate.beginProcessing())
+    }
+
+    func testALargeSummaryModelComesWithAWarningOnASixteenGBMacOnly() {
+        // The 9B recommends 24 GB.
+        XCTAssertEqual(
+            MeetingSummaryOnDevice.memoryWarning(recommendedMemoryGB: 24, memoryGB: 16),
+            "Recommended only for Macs with more than 16 GB of memory."
+        )
+        XCTAssertNil(MeetingSummaryOnDevice.memoryWarning(recommendedMemoryGB: 24, memoryGB: 18))
+        XCTAssertNil(MeetingSummaryOnDevice.memoryWarning(recommendedMemoryGB: 24, memoryGB: 64))
+    }
+
+    func testASmallSummaryModelNeverWarns() {
+        for memoryGB in [8, 16, 24] {
+            XCTAssertNil(MeetingSummaryOnDevice.memoryWarning(recommendedMemoryGB: 8, memoryGB: memoryGB))
+            XCTAssertNil(MeetingSummaryOnDevice.memoryWarning(recommendedMemoryGB: nil, memoryGB: memoryGB))
+        }
     }
 }
