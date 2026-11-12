@@ -6982,7 +6982,12 @@ final class ASRService: ObservableObject {
         }
         try Task.checkCancellation()
         guard !isActive || SettingsStore.shared.selectedSpeechModel == model else { throw CancellationError() }
-        try await provider.clearCache()
+        if let whisper = provider as? WhisperProvider {
+            // Explicit user deletion is the only path allowed to remove local-only KInIT GGUF files.
+            try await whisper.deleteModelFilesRequestedByUser()
+        } else {
+            try await provider.clearCache()
+        }
         if model.requiresExternalArtifacts {
             SettingsStore.shared.setExternalCoreMLArtifactsDirectory(nil, for: model)
         }

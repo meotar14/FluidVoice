@@ -91,7 +91,8 @@ final class WhisperProvider: TranscriptionProvider {
 
     private var modelDownloadURL: URL? {
         guard self.selectedModel != .kinitWhisperLargeV3TurboSK,
-              self.selectedModel != .kinitWhisperLargeV3SKF32Experimental
+              self.selectedModel != .kinitWhisperLargeV3SKF32Experimental,
+              self.selectedModel != .kinitWhisperLargeV3SKV2F32Experimental
         else { return nil }
         let modelName = self.modelName
         let suffix = "-Q8_0.gguf"
@@ -100,9 +101,15 @@ final class WhisperProvider: TranscriptionProvider {
         return URL(string: "https://huggingface.co/handy-computer/\(repoName)-gguf/resolve/main/\(modelName)")
     }
 
+    /// KInIT GGUF files are manual conversions with no download source. Deleting one is unrecoverable,
+    /// so no recovery path may remove it automatically.
+    private func isProtectedLocalModel(_ model: SettingsStore.SpeechModel) -> Bool {
+        model == .kinitWhisperLargeV3TurboSK || (model == .kinitWhisperLargeV3SKF32Experimental || model == .kinitWhisperLargeV3SKV2F32Experimental)
+    }
+
     private var selectedWhisperLanguage: String? {
         switch self.selectedModel {
-        case .kinitWhisperLargeV3TurboSK, .kinitWhisperLargeV3SKF32Experimental:
+        case .kinitWhisperLargeV3TurboSK, .kinitWhisperLargeV3SKF32Experimental, .kinitWhisperLargeV3SKV2F32Experimental:
             return "sk"
         default:
             return nil
@@ -204,6 +211,17 @@ final class WhisperProvider: TranscriptionProvider {
         if FileManager.default.fileExists(atPath: self.modelURL.path),
            !self.isModelFileValid(at: self.modelURL, for: targetModel)
         {
+            if self.isProtectedLocalModel(targetModel) {
+                DebugLogger.shared.warning(
+                    "WhisperProvider: Model file at \(self.modelURL.path) failed validation; keeping it (local-only model, never auto-deleted)",
+                    source: "WhisperProvider"
+                )
+                throw NSError(
+                    domain: Self.errorDomain,
+                    code: Self.invalidModelFileErrorCode,
+                    userInfo: [NSLocalizedDescriptionKey: "\(targetModel.displayName) model file at \(self.modelURL.path) failed validation. The file was kept; replace it manually."]
+                )
+            }
             DebugLogger.shared.warning(
                 "WhisperProvider: Found invalid model file at \(self.modelURL.path); removing to force re-download",
                 source: "WhisperProvider"
@@ -227,7 +245,9 @@ final class WhisperProvider: TranscriptionProvider {
         }
 
         guard self.isModelFileValid(at: self.modelURL, for: targetModel) else {
-            try? FileManager.default.removeItem(at: self.modelURL)
+            if !self.isProtectedLocalModel(targetModel) {
+                try? FileManager.default.removeItem(at: self.modelURL)
+            }
             throw NSError(
                 domain: Self.errorDomain,
                 code: Self.invalidModelFileErrorCode,
@@ -394,7 +414,23 @@ final class WhisperProvider: TranscriptionProvider {
     }
 
     func clearCache() async throws {
+        try await self.clearCache(userRequested: false)
+    }
+
+    /// Deletion the user explicitly asked for (Settings → Delete). Only this path may remove local-only KInIT files.
+    func deleteModelFilesRequestedByUser() async throws {
+        try await self.clearCache(userRequested: true)
+    }
+
+    private func clearCache(userRequested: Bool) async throws {
         self.unloadModel()
+        if !userRequested, self.isProtectedLocalModel(self.selectedModel) {
+            DebugLogger.shared.warning(
+                "WhisperProvider: clearCache skipped for local-only model \(self.selectedModel.displayName)",
+                source: "WhisperProvider"
+            )
+            return
+        }
         let files = [self.modelURL, self.legacyModelURL].compactMap { $0 }
         let directory = self.modelDirectory
         try await Task.detached(priority: .userInitiated) {
