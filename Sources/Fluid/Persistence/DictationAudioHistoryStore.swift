@@ -50,7 +50,38 @@ final nonisolated class DictationAudioHistoryStore: @unchecked Sendable {
     private let pendingSaveLock = NSLock()
     private var pendingSaveFileNames: Set<String> = []
 
-    private init() {}
+    /// Folder for recordings rescued after a microphone failure. Kept apart from
+    /// DictationAudioHistory because orphan cleanup deletes files there that no
+    /// history entry references.
+    private let recoveredFolder = "RecoveredDictation"
+    private let baseDirectoryOverride: URL?
+
+    private init() {
+        self.baseDirectoryOverride = nil
+    }
+
+    /// Tests point the store at a temporary directory instead of Application Support.
+    init(baseDirectory: URL) {
+        self.baseDirectoryOverride = baseDirectory
+    }
+
+    /// Writes audio that would otherwise be lost, because the microphone vanished
+    /// mid-recording, to its own folder. Returns the WAV's location.
+    func saveRecovered(snapshot: DictationAudioSnapshot, timestamp: Date = Date()) throws -> URL {
+        guard let base = self.baseDirectoryOverride
+            ?? self.fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else {
+            throw DictationAudioHistoryError.applicationSupportUnavailable
+        }
+        let directory = base
+            .appendingPathComponent(self.appSupportFolder, isDirectory: true)
+            .appendingPathComponent(self.recoveredFolder, isDirectory: true)
+        try self.fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileName = self.audioFileName(entryID: UUID(), timestamp: timestamp)
+        let url = directory.appendingPathComponent(fileName, isDirectory: false)
+        try Self.wavData(from: snapshot).write(to: url, options: .atomic)
+        return url
+    }
 
     func save(
         snapshot: DictationAudioSnapshot,

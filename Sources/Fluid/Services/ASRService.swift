@@ -2099,6 +2099,10 @@ final class ASRService: ObservableObject {
     }
 
     private var lastCompletedAudioSnapshot: DictationAudioSnapshot?
+    /// Where the audio of a recording cut short by a microphone failure was saved.
+    private var salvagedRecordingURL: URL?
+    /// Anything shorter than this is not worth keeping.
+    private static let minimumSalvageSampleCount = 16_000
     private var lastDictionaryLearningRecording: DictionaryLearningRecording?
     private var dictionaryLearningExpiryTask: Task<Void, Never>?
 
@@ -4450,6 +4454,10 @@ final class ASRService: ObservableObject {
         }
 
         // NOW it's safe to clear the buffer
+        if finishingRecovery {
+            // The microphone vanished mid-recording. Keep what was captured so far.
+            await self.salvageBufferedAudioAfterRouteFailure()
+        }
         self.audioBuffer.clear()
         self.streamingWorkState.endSession(stoppingSessionID)
         self.recordingBufferHandoffGate.complete(bufferHandoffToken)
@@ -5425,10 +5433,33 @@ final class ASRService: ObservableObject {
               self.audioCaptureStartGeneration == expectedStartGeneration,
               request.generation == self.audioRouteRecoveryGeneration,
               Task.isCancelled == false, self.isTerminating == false else { return }
-        self.presentAudioCaptureFailure(
-            title: "Recording Stopped",
-            message: "The microphone could not recover after the audio device changed. \(error.localizedDescription)"
-        )
+        var message = "The microphone could not recover after the audio device changed. \(error.localizedDescription)"
+        if let salvaged = self.salvagedRecordingURL {
+            message += " The audio recorded so far was saved to \(salvaged.path)."
+        }
+        self.salvagedRecordingURL = nil
+        self.presentAudioCaptureFailure(title: "Recording Stopped", message: message)
+    }
+
+    /// Writes the buffered samples to disk before the buffer is cleared. A failure
+    /// is logged and never blocks the stop.
+    private func salvageBufferedAudioAfterRouteFailure() async {
+        self.salvagedRecordingURL = nil
+        let samples = self.audioBuffer.getAll()
+        guard samples.count >= Self.minimumSalvageSampleCount else { return }
+        let snapshot = DictationAudioSnapshot(samples: samples, sampleRate: 16_000, channels: 1)
+        do {
+            let url = try await Task.detached(priority: .utility) {
+                try DictationAudioHistoryStore.shared.saveRecovered(snapshot: snapshot)
+            }.value
+            self.salvagedRecordingURL = url
+            DebugLogger.shared.info(
+                "Saved \(snapshot.durationMilliseconds / 1000)s of audio after microphone failure: \(url.lastPathComponent)",
+                source: "ASRService"
+            )
+        } catch {
+            DebugLogger.shared.error("Could not save audio after microphone failure: \(error)", source: "ASRService")
+        }
     }
 
     private func handleDirectCaptureFormatInvalidation(
